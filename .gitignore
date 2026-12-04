@@ -1,0 +1,14 @@
+.gradle/
+.idea/
+local.properties
+build/
+app/build/
+.third_party/
+*.iml
+*.apk
+*.aab
+*.jks
+*.keystore
+telecom-dump.txt
+package-dump.txt
+sipbridge-logcat.txt

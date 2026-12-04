@@ -1,0 +1,5 @@
+SIP Bridge is distributed under GNU GPL version 2 or (at your option) any later version.
+
+PJSIP/PJPROJECT is copyright Teluu and contributors and is dual-licensed under GPL v2-or-later or a commercial license. The project uses upstream PJSIP release tag 2.18; no upstream binaries are included in this source archive.
+
+AndroidX, Kotlin, Jetpack Compose and Gradle are separately licensed by their respective copyright holders. Consult each dependency's license before redistribution.

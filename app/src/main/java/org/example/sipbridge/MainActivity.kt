@@ -1,0 +1,150 @@
+package org.example.sipbridge
+
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.telecom.TelecomManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import org.example.sipbridge.data.AccountStore
+import org.example.sipbridge.data.SipAccount
+import org.example.sipbridge.data.Transport
+import org.example.sipbridge.runtime.SipRuntime
+import org.example.sipbridge.sip.SipUriValidator
+import org.example.sipbridge.telecom.TelecomAccounts
+import java.util.UUID
+
+class MainActivity : ComponentActivity() {
+    private var pendingCall: (() -> Unit)? = null
+    private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) pendingCall?.invoke()
+        pendingCall = null
+    }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { MaterialTheme {
+            SipHome(
+                accounts = AccountStore(this).all(),
+                onSave = { name, user, auth, pass, host, proxy, transport, port ->
+                    val account = SipAccount(UUID.randomUUID().toString(), name, user, auth.ifBlank { user }, pass, host,
+                        outboundProxy = proxy, transport = transport, port = port)
+                    AccountStore(this).save(account)
+                    TelecomAccounts.register(this, account)
+                    SipRuntime.register(account)
+                    account
+                },
+                onDelete = { id -> SipRuntime.unregister(id); AccountStore(this).delete(id) },
+                onCall = { destination, accountId ->
+                    val uri = SipUriValidator.normalize(destination) ?: return@SipHome "Enter a valid SIP URI, e.g. alice@sip2sip.info"
+                    val account = AccountStore(this).get(accountId) ?: return@SipHome "Select a saved SIP account first"
+                    val launch = {
+                        val extras = Bundle().apply {
+                            putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, TelecomAccounts.handle(this@MainActivity, account.id))
+                        }
+                        try {
+                            getSystemService(TelecomManager::class.java).placeCall(Uri.parse(uri), extras)
+                        } catch (e: Exception) { runOnUiThread { android.widget.Toast.makeText(this, "Telecom rejected call: ${e.message}", android.widget.Toast.LENGTH_LONG).show() } }
+                    }
+                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        pendingCall = launch
+                        micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                        "Microphone permission is required before placing a call."
+                    } else { launch(); "Call request submitted to Android Telecom." }
+                },
+                onCallingSettings = { startActivity(Intent(Settings.ACTION_MANAGE_PHONE_ACCOUNTS)) }
+            )
+        } }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SipHome(
+    accounts: List<SipAccount>,
+    onSave: (String, String, String, String, String, String, Transport, Int) -> SipAccount,
+    onDelete: (String) -> Unit,
+    onCall: (String, String) -> String,
+    onCallingSettings: () -> Unit
+) {
+    var display by remember { mutableStateOf("My SIP") }
+    var username by remember { mutableStateOf("") }
+    var authUser by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var domain by remember { mutableStateOf("sip2sip.info") }
+    var proxy by remember { mutableStateOf("") }
+    var portText by remember { mutableStateOf("5061") }
+    var transport by remember { mutableStateOf(Transport.TLS) }
+    var destination by remember { mutableStateOf("") }
+    val accountItems = remember { androidx.compose.runtime.mutableStateListOf<SipAccount>().apply { addAll(accounts) } }
+    var selectedId by remember { mutableStateOf(accounts.firstOrNull()?.id.orEmpty()) }
+    var status by remember { mutableStateOf("Configure a SIP account, then enable it in Android calling-account settings.") }
+    var showAccountEditor by remember { mutableStateOf(true) }
+    val currentAccount = accountItems.firstOrNull { it.id == selectedId }
+
+    LazyColumn(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { Text("SIP Bridge", style = MaterialTheme.typography.headlineMedium) }
+        item { Text("SIP accounts", style = MaterialTheme.typography.titleMedium) }
+        items(accountItems, key = { it.id }) { account ->
+            Card(onClick = { selectedId = account.id }) {
+                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(Modifier.weight(1f)) {
+                        Text(account.displayName, style = MaterialTheme.typography.titleSmall)
+                        Text("${account.username}@${account.domain}", style = MaterialTheme.typography.bodySmall)
+                        Text(if (account.id == selectedId) "Selected for calls" else "Tap to select", style = MaterialTheme.typography.labelSmall)
+                    }
+                    TextButton(onClick = { onDelete(account.id); accountItems.remove(account); selectedId = accountItems.firstOrNull()?.id.orEmpty(); status = "Account deleted locally" }) { Text("Delete") }
+                }
+            }
+        }
+        item { TextButton(onClick = { showAccountEditor = !showAccountEditor }) { Text(if (showAccountEditor) "Hide account editor" else "Add SIP account") } }
+        if (showAccountEditor) {
+            item { OutlinedTextField(display, { display = it }, label = { Text("Display name") }, modifier = Modifier.fillMaxWidth()) }
+            item { OutlinedTextField(username, { username = it }, label = { Text("SIP username") }, modifier = Modifier.fillMaxWidth()) }
+            item { OutlinedTextField(authUser, { authUser = it }, label = { Text("Authentication username (optional)") }, modifier = Modifier.fillMaxWidth()) }
+            item { OutlinedTextField(password, { password = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()) }
+            item { OutlinedTextField(domain, { domain = it }, label = { Text("Registrar / domain") }, modifier = Modifier.fillMaxWidth()) }
+            item { OutlinedTextField(proxy, { proxy = it }, label = { Text("Outbound proxy (optional)") }, modifier = Modifier.fillMaxWidth()) }
+            item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Transport.entries.forEach { t -> FilterChip(selected = transport == t, onClick = {
+                    transport = t
+                    if (portText == "5061" || portText == "5060") portText = if (t == Transport.TLS) "5061" else "5060"
+                }, label = { Text(t.name) }) }
+            } }
+            item { OutlinedTextField(portText, { portText = it.filter(Char::isDigit) }, label = { Text("SIP transport port") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth()) }
+            item { Button(onClick = {
+                val port = portText.toIntOrNull()
+                if (username.isBlank() || password.isBlank() || domain.isBlank() || port == null || port !in 1..65535) status = "Enter a username, password, domain and valid port"
+                else {
+                    val saved = onSave(display, username.trim(), authUser.trim(), password, domain.trim(), proxy.trim(), transport, port)
+                    accountItems.add(saved); selectedId = saved.id; password = ""; status = "Account saved. SIP registration started; check Android calling-account settings."
+                }
+            }, modifier = Modifier.fillMaxWidth()) { Text("Save and register account") } }
+        }
+        item { OutlinedButton(onClick = onCallingSettings, modifier = Modifier.fillMaxWidth()) { Text("Android calling-account settings") } }
+        item { HorizontalDivider() }
+        item { Text("SIP dialer", style = MaterialTheme.typography.titleMedium) }
+        item { Text("Using: ${currentAccount?.let { it.displayName + " · " + it.username + "@" + it.domain } ?: "No account selected"}", style = MaterialTheme.typography.bodySmall) }
+        item { OutlinedTextField(destination, { destination = it }, label = { Text("SIP URI or user@domain") }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), placeholder = { Text("alice@sip2sip.info") }, singleLine = true) }
+        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("1","2","3","4","5","6","7","8","9","*","0","#").forEach { digit ->
+                FilledTonalButton(onClick = { destination += digit }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) { Text(digit) }
+            }
+        } }
+        item { Button(onClick = { status = if (selectedId.isBlank()) "Configure/select an account first" else onCall(destination, selectedId) }, modifier = Modifier.fillMaxWidth(), enabled = currentAccount != null) { Text("Call using SIP") } }
+        item { Text(status, style = MaterialTheme.typography.bodyMedium) }
+        item { Text("Emergency calls are not supported or routed through SIP. Incoming delivery while the process is stopped depends on provider push support.", style = MaterialTheme.typography.bodySmall) }
+    }
+}
