@@ -62,6 +62,9 @@ class MainActivity : ComponentActivity() {
                     lastCallRequestAt = now
                     val uri = SipUriValidator.normalize(destination) ?: return@SipHome "Enter a valid SIP URI, e.g. alice@sip2sip.info"
                     val account = AccountStore(this).get(accountId) ?: return@SipHome "Select a saved SIP account first"
+                    SipRuntime.registrationProblem(account.id)?.let { problem ->
+                        return@SipHome problem
+                    }
                     val telecom = getSystemService(TelecomManager::class.java)
                     val handle = TelecomAccounts.handle(this, account.id)
                     val launch: () -> String = {
@@ -70,7 +73,7 @@ class MainActivity : ComponentActivity() {
                                 putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
                             }
                             telecom.placeCall(Uri.parse(uri), extras)
-                            "Telecom accepted the call request; waiting for Android to create the call."
+                            "Android Telecom accepted the request. SIP is registered; waiting for the call connection."
                         } catch (e: SecurityException) {
                             "Call permission denied: ${e.message}"
                         } catch (e: Exception) {
@@ -110,7 +113,7 @@ private fun SipHome(
     var authUser by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var domain by remember { mutableStateOf("sip2sip.info") }
-    var proxy by remember { mutableStateOf("") }
+    var proxy by remember { mutableStateOf("proxy.sipthor.net:5061") }
     var portText by remember { mutableStateOf("5061") }
     var transport by remember { mutableStateOf(Transport.TLS) }
     var destination by remember { mutableStateOf("") }
@@ -146,10 +149,16 @@ private fun SipHome(
             item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Transport.entries.forEach { t -> FilterChip(selected = transport == t, onClick = {
                     transport = t
-                    if (portText == "5061" || portText == "5060") portText = if (t == Transport.TLS) "5061" else "5060"
+                    if (portText == "5061" || portText == "5060") {
+                        portText = if (t == Transport.TLS) "5061" else "5060"
+                        if (proxy.startsWith("proxy.sipthor.net:")) {
+                            proxy = "proxy.sipthor.net:$portText"
+                        }
+                    }
                 }, label = { Text(t.name) }) }
             } }
-            item { OutlinedTextField(portText, { portText = it.filter(Char::isDigit) }, label = { Text("SIP transport port") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth()) }
+            item { OutlinedTextField(portText, { portText = it.filter(Char::isDigit) }, label = { Text("Outbound proxy port") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth()) }
+            item { Text("SIP2SIP: username/password from signup, domain sip2sip.info, outbound proxy proxy.sipthor.net. TLS uses proxy port 5061; UDP/TCP use 5060. The registrar is discovered through DNS.", style = MaterialTheme.typography.bodySmall) }
             item { Button(onClick = {
                 val port = portText.toIntOrNull()
                 if (username.isBlank() || password.isBlank() || domain.isBlank() || port == null || port !in 1..65535) status = "Enter a username, password, domain and valid port"

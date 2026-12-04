@@ -27,7 +27,16 @@ object SipRuntime : SipEngine.Events {
     private val engineMutex = Mutex()
     private val cancelledOutgoing = ConcurrentHashMap.newKeySet<String>()
     private val outgoingInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
+    private data class RegistrationState(val registered: Boolean, val detail: String)
+    private val registrationStates = ConcurrentHashMap<String, RegistrationState>()
     @Volatile private var appContext: Context? = null
+
+    /** Returns null only when the SIP registrar has confirmed a successful 2xx registration. */
+    fun registrationProblem(accountId: String): String? {
+        val state = registrationStates[accountId]
+            ?: return "SIP registration has not completed yet. Wait for the account to register before calling."
+        return if (state.registered) null else "SIP account is not registered: ${state.detail}. Check the SIP registrar/domain, outbound proxy, transport and provider status."
+    }
 
     fun initialize(context: Context) {
         appContext = context.applicationContext
@@ -37,6 +46,7 @@ object SipRuntime : SipEngine.Events {
                 runCatching { engine.start() }
                     .onFailure { android.util.Log.e("SipBridge", "PJSIP startup failed", it) }
                 AccountStore(context).all().forEach { account ->
+                    registrationStates[account.id] = RegistrationState(false, "Registration pending")
                     runCatching { engine.register(account) }
                         .onFailure { android.util.Log.e("SipBridge", "SIP account initialization failed: ${account.id}", it) }
                 }
@@ -47,6 +57,7 @@ object SipRuntime : SipEngine.Events {
     fun register(account: SipAccount) {
         val context = appContext ?: return
         scope.launch {
+            registrationStates[account.id] = RegistrationState(false, "Registration pending")
             val result = engineMutex.withLock { engine.register(account) }
             if (result.isSuccess) {
                 runCatching { TelecomAccounts.register(context, account) }
@@ -58,6 +69,7 @@ object SipRuntime : SipEngine.Events {
     }
 
     fun unregister(accountId: String) {
+        registrationStates.remove(accountId)
         scope.launch {
             engine.unregister(accountId)
             appContext?.let { context -> runCatching { TelecomAccounts.unregister(context, accountId) } }
@@ -65,6 +77,12 @@ object SipRuntime : SipEngine.Events {
     }
 
     fun attachOutgoing(connection: SipConnection, account: SipAccount, destination: String): Boolean {
+        val registrationProblem = registrationProblem(account.id)
+        if (registrationProblem != null) {
+            android.util.Log.e("SipBridge", "Outgoing call blocked: $registrationProblem")
+            connection.sipFailed(registrationProblem)
+            return false
+        }
         // A Telecom UI can issue multiple placeCall requests while the first one is pending.
         // Do not create overlapping SIP INVITEs from repeated taps.
         if (!outgoingInProgress.compareAndSet(false, true)) return false
@@ -123,7 +141,13 @@ object SipRuntime : SipEngine.Events {
     fun dtmf(callId: String, digit: Char) { scope.launch { engine.sendDtmf(callId, digit) } }
 
     override fun onRegistration(accountId: String, registered: Boolean, detail: String?) {
-        android.util.Log.i("SipBridge", "SIP registration account=$accountId registered=$registered detail=${detail ?: "none"}")
+        val message = detail ?: if (registered) "Registered" else "Registration failed without a SIP response code"
+        registrationStates[accountId] = RegistrationState(registered, message)
+        if (registered) {
+            android.util.Log.i("SipBridge", "SIP registration account=$accountId registered=true detail=$message")
+        } else {
+            android.util.Log.e("SipBridge", "SIP registration account=$accountId registered=false detail=$message; outgoing calls are disabled")
+        }
     }
     override fun onRinging(callId: String) { connections[callId]?.sipRinging() }
     override fun onConnected(callId: String) { connections[callId]?.sipConnected() }

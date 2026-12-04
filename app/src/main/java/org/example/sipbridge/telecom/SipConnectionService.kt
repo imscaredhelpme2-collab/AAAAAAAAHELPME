@@ -22,6 +22,10 @@ class SipConnectionService : ConnectionService() {
             ?: return Connection.createFailedConnection(DisconnectCause(DisconnectCause.ERROR, "No SIP PhoneAccount selected"))
         val account = SipRuntime.account(accountId)
             ?: return Connection.createFailedConnection(DisconnectCause(DisconnectCause.ERROR, "SIP account not found"))
+        SipRuntime.registrationProblem(accountId)?.let { problem ->
+            android.util.Log.e("SipBridge", "Telecom outgoing request rejected before SIP INVITE: $problem")
+            return Connection.createFailedConnection(DisconnectCause(DisconnectCause.ERROR, problem))
+        }
         val connection = SipConnection()
         connection.setDialing(uri)
         val accepted = SipRuntime.attachOutgoing(connection, account, uri.toString())

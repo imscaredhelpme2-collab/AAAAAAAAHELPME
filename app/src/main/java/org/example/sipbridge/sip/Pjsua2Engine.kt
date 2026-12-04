@@ -68,24 +68,41 @@ class Pjsua2Engine : SipEngine {
             val transportKey = "${account.transport}:${account.port}"
             val transportId = synchronized(transports) {
                 transports[transportKey] ?: run {
-                    val transportConfig = TransportConfig().apply { port = account.port.toLong() }
+                    // Bind the local SIP socket to an OS-assigned port. account.port is the
+                    // provider's remote outbound-proxy port, not our local listening port.
+                    val transportConfig = TransportConfig().apply { port = 0L }
                     ep.transportCreate(transport, transportConfig).also { transports[transportKey] = it }
                 }
             }
             val cfg = AccountConfig().apply {
-                idUri = account.aor()
-                regConfig.registrarUri = "${if (account.transport == Transport.TLS) "sips" else "sip"}:${account.domain}:${account.port}"
+                // SIP2SIP requires RFC 3263 DNS discovery for sip2sip.info. Do not
+                // append :5061 (or any fixed port) to the registrar URI.
+                idUri = "sip:${account.username}@${account.domain}"
+                regConfig.registrarUri = "sip:${account.domain}"
                 regConfig.timeoutSec = account.registrationExpirySeconds.toLong()
                 regConfig.retryIntervalSec = 10L
                 sipConfig.transportId = transportId
                 natConfig.udpKaIntervalSec = account.keepAliveSeconds.toLong()
                 sipConfig.authCreds.add(AuthCredInfo("Digest", "*", account.authUsername.ifBlank { account.username }, 0, account.password))
-                if (account.outboundProxy.isNotBlank()) {
-                    val proxy = if (account.outboundProxy.startsWith("sip:") || account.outboundProxy.startsWith("sips:")) account.outboundProxy else "sip:${account.outboundProxy}"
+                val isSip2Sip = account.domain.equals("sip2sip.info", ignoreCase = true)
+                // SIP2SIP's documented outbound proxy is proxy.sipthor.net. TLS
+                // specifically uses port 5061; UDP/TCP use port 5060.
+                val configuredProxy = account.outboundProxy.ifBlank {
+                    if (isSip2Sip) "proxy.sipthor.net:${account.port}" else ""
+                }
+                if (configuredProxy.isNotBlank()) {
+                    val hasScheme = configuredProxy.startsWith("sip:") || configuredProxy.startsWith("sips:")
+                    var proxy = if (hasScheme) configuredProxy else "sip:$configuredProxy"
+                    val transportParam = when (account.transport) {
+                        Transport.UDP -> "udp"
+                        Transport.TCP -> "tcp"
+                        Transport.TLS -> "tls"
+                    }
+                    if (!proxy.contains(";transport=", ignoreCase = true)) {
+                        proxy += ";transport=$transportParam"
+                    }
                     sipConfig.proxies.add(if (proxy.contains(";lr")) proxy else "$proxy;lr")
                 }
-                if (account.transport == Transport.TCP) regConfig.registrarUri += ";transport=tcp"
-                if (account.transport == Transport.UDP) regConfig.registrarUri += ";transport=udp"
                 if (account.useSrtp && account.transport == Transport.TLS) {
                     mediaConfig.srtpUse = 1 // PJMEDIA_SRTP_OPTIONAL
                     mediaConfig.srtpSecureSignaling = 1 // require TLS for SDES keying

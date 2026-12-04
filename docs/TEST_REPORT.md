@@ -40,3 +40,13 @@
 ## Acceptance test still required on physical Android 16
 
 Use `adb shell dumpsys telecom`, inspect Android calling-account settings, and capture Logcat while making a SIP call. Confirm the registered account is a managed call provider, `SipConnectionService.onCreateOutgoingConnection()` is called, the destination remains a SIP URI, the SIP session reaches confirmed before Telecom `setActive()`, and the default dialer's in-call UI appears. Test an incoming INVITE separately. Record device model, Android build, default dialer package and provider result.
+
+
+## SIP2SIP configuration patch (source inspection)
+
+- Registrar URI no longer hard-codes the selected outbound-proxy port.
+- SIP2SIP defaults to `proxy.sipthor.net` with the selected proxy port.
+- Local PJSIP transport now binds to port 0 (OS-assigned), not the remote proxy port.
+- Provider-specific behavior follows the current SIP2SIP settings page.
+
+This source patch has not been compiled or exercised against a live SIP2SIP account in this environment.
