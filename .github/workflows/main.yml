@@ -1,7 +1,25 @@
-name: Build apk
-  # You may pin to the exact commit or the version.
-  # uses: MirkoMajkicProductDock/BuildAPK@24cc2d17f0c8e391166603bffe50f207b9d75859
-  uses: MirkoMajkicProductDock/BuildAPK@v0.0.1
-  with:
-    # Pass the flavour you want to build artefacts for
-    flavour: debug
+name: Build APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build APK
+        id: build
+        uses: MirkoMajkicProductDock/BuildAPK@v0.0.1
+        with:
+          flavour: debug
+      - name: Show APK path
+        run: |
+          echo "APK: ${{ steps.build.outputs.apk-path }}"
+          echo "Directory: ${{ steps.build.outputs.apk-directory }}"
