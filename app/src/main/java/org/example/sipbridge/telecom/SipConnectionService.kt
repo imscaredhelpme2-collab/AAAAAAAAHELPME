@@ -48,4 +48,15 @@ class SipConnectionService : ConnectionService() {
     ) {
         request.extras?.getString(SipRuntime.EXTRA_SIP_CALL_ID)?.let(SipRuntime::reject)
     }
+    override fun onCreateOutgoingConnectionFailed(
+        connectionManagerPhoneAccount: android.telecom.PhoneAccountHandle?,
+        request: ConnectionRequest
+    ) {
+        android.util.Log.e(
+            "SipBridge",
+            "Telecom rejected outgoing SIP call creation: address=${request.address}, account=${connectionManagerPhoneAccount?.id}"
+        )
+        super.onCreateOutgoingConnectionFailed(connectionManagerPhoneAccount, request)
+    }
+
 }

@@ -39,8 +39,12 @@ object SipRuntime : SipEngine.Events {
         val context = appContext ?: return
         scope.launch {
             val result = engine.register(account)
-            if (result.isSuccess) TelecomAccounts.register(context, account)
-            else android.util.Log.w("SipBridge", "SIP registration setup failed for account=${account.id}: ${result.exceptionOrNull()?.message}")
+            if (result.isSuccess) {
+                runCatching { TelecomAccounts.register(context, account) }
+                    .onFailure { android.util.Log.e("SipBridge", "Telecom PhoneAccount registration failed for account=${account.id}", it) }
+            } else {
+                android.util.Log.w("SipBridge", "SIP registration setup failed for account=${account.id}: ${result.exceptionOrNull()?.message}")
+            }
         }
     }
 
@@ -63,7 +67,11 @@ object SipRuntime : SipEngine.Events {
                 accountForCall.remove(key)
                 connections[sipId] = connection
                 accountForCall[sipId] = account.id
-            }.onFailure { connection.sipFailed(it.message ?: "SIP INVITE failed") }
+            }.onFailure {
+                connections.remove(key)
+                accountForCall.remove(key)
+                connection.sipFailed(it.message ?: "SIP INVITE failed")
+            }
         }
     }
 

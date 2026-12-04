@@ -28,9 +28,17 @@ import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     private var pendingCall: (() -> Unit)? = null
-    private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) pendingCall?.invoke()
+    private val callPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        val action = pendingCall
         pendingCall = null
+        if (grants[Manifest.permission.RECORD_AUDIO] == true &&
+            grants[Manifest.permission.CALL_PHONE] == true) {
+            action?.invoke()
+        } else {
+            android.widget.Toast.makeText(this,
+                "Microphone and phone-call permissions are required to place SIP calls.",
+                android.widget.Toast.LENGTH_LONG).show()
+        }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,7 +49,6 @@ class MainActivity : ComponentActivity() {
                     val account = SipAccount(UUID.randomUUID().toString(), name, user, auth.ifBlank { user }, pass, host,
                         outboundProxy = proxy, transport = transport, port = port)
                     AccountStore(this).save(account)
-                    TelecomAccounts.register(this, account)
                     SipRuntime.register(account)
                     account
                 },
@@ -49,19 +56,33 @@ class MainActivity : ComponentActivity() {
                 onCall = { destination, accountId ->
                     val uri = SipUriValidator.normalize(destination) ?: return@SipHome "Enter a valid SIP URI, e.g. alice@sip2sip.info"
                     val account = AccountStore(this).get(accountId) ?: return@SipHome "Select a saved SIP account first"
-                    val launch = {
-                        val extras = Bundle().apply {
-                            putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, TelecomAccounts.handle(this@MainActivity, account.id))
-                        }
+                    val telecom = getSystemService(TelecomManager::class.java)
+                    val handle = TelecomAccounts.handle(this, account.id)
+                    val launch: () -> String = {
                         try {
-                            getSystemService(TelecomManager::class.java).placeCall(Uri.parse(uri), extras)
-                        } catch (e: Exception) { runOnUiThread { android.widget.Toast.makeText(this, "Telecom rejected call: ${e.message}", android.widget.Toast.LENGTH_LONG).show() } }
+                            val extras = Bundle().apply {
+                                putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
+                            }
+                            telecom.placeCall(Uri.parse(uri), extras)
+                            "Telecom accepted the call request; waiting for Android to create the call."
+                        } catch (e: SecurityException) {
+                            "Call permission denied: ${e.message}"
+                        } catch (e: Exception) {
+                            "Telecom could not place call: ${e.message}"
+                        }
                     }
-                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                        pendingCall = launch
-                        micPermission.launch(Manifest.permission.RECORD_AUDIO)
-                        "Microphone permission is required before placing a call."
-                    } else { launch(); "Call request submitted to Android Telecom." }
+                    val missing = listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE)
+                        .filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+                    if (missing.isNotEmpty()) {
+                        pendingCall = {
+                            val result = launch()
+                            android.widget.Toast.makeText(this, result, android.widget.Toast.LENGTH_LONG).show()
+                        }
+                        callPermissions.launch(missing.toTypedArray())
+                        "Grant microphone and phone-call permissions to continue."
+                    } else {
+                        launch()
+                    }
                 },
                 onCallingSettings = { startActivity(Intent(TelecomManager.ACTION_CHANGE_PHONE_ACCOUNTS)) }
             )
