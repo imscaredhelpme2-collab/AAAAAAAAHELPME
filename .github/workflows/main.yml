@@ -63,12 +63,23 @@ jobs:
             build-essential \
             perl
 
+
       - name: Build OpenSSL for Android
         shell: bash
         run: |
           set -euxo pipefail
 
           export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/28.2.13676358"
+
+          TOOLCHAIN="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
+
+          export PATH="$TOOLCHAIN:$PATH"
+
+          # Verify modern NDK Clang toolchain
+          command -v clang
+          command -v llvm-ar
+          test -x "$TOOLCHAIN/aarch64-linux-android26-clang"
+          test -x "$TOOLCHAIN/x86_64-linux-android26-clang"
 
           OPENSSL_ROOT="$GITHUB_WORKSPACE/.android-openssl"
           mkdir -p "$OPENSSL_ROOT"
@@ -93,10 +104,15 @@ jobs:
 
             cd "$SRC"
 
+            export CC="$TOOLCHAIN/clang"
+            export AR="$TOOLCHAIN/llvm-ar"
+            export RANLIB="$TOOLCHAIN/llvm-ranlib"
+
             ./Configure "$TARGET" \
               -D__ANDROID_API__=26 \
               no-shared \
               no-tests \
+              -Wl,-z,max-page-size=16384 \
               --prefix="$PREFIX" \
               --libdir=lib
 
@@ -107,6 +123,7 @@ jobs:
             test -f "$PREFIX/lib/libssl.a"
             test -f "$PREFIX/lib/libcrypto.a"
           done
+
 
       - name: Build PJSIP 2.18
         shell: bash
