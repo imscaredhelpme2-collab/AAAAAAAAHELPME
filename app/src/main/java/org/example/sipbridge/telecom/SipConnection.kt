@@ -9,8 +9,10 @@ import java.util.UUID
 
 class SipConnection : Connection() {
     val bridgeId: String = UUID.randomUUID().toString()
+    /** Assigned before the SIP INVITE is created, so every SIP event can be routed to this Connection. */
     @Volatile var sipCallId: String? = null
     @Volatile private var outgoing: Boolean = false
+    @Volatile private var finished: Boolean = false
 
     init {
         setAudioModeIsVoip(true)
@@ -18,15 +20,16 @@ class SipConnection : Connection() {
     }
 
     override fun onAnswer() { sipCallId?.let(SipRuntime::answer) }
-    override fun onReject() { sipCallId?.let(SipRuntime::reject); sipEnded("Call rejected") }
-    override fun onDisconnect() {
-        val id = sipCallId
-        if (id != null) SipRuntime.hangup(id) else SipRuntime.cancelOutgoing(bridgeId)
+    override fun onReject() {
+        sipCallId?.let(SipRuntime::reject)
+        finish(DisconnectCause(DisconnectCause.REJECTED))
     }
+    override fun onDisconnect() { hangupLocally() }
+    override fun onAbort() { hangupLocally() }
     override fun onHold() { sipCallId?.let { SipRuntime.hold(it, true) } }
+    override fun onUnhold() { sipCallId?.let { SipRuntime.hold(it, false) } }
     override fun onPlayDtmfTone(digit: Char) { sipCallId?.let { SipRuntime.dtmf(it, digit) } }
     override fun onStopDtmfTone() { /* RFC 4733 event is sent as a complete digit by PJSIP. */ }
-    override fun onUnhold() { sipCallId?.let { SipRuntime.hold(it, false) } }
     @Deprecated("Telecom API 34+ uses onMuteStateChanged")
     override fun onCallAudioStateChanged(state: android.telecom.CallAudioState) {
         super.onCallAudioStateChanged(state)
@@ -37,11 +40,19 @@ class SipConnection : Connection() {
         sipCallId?.let { SipRuntime.mute(it, isMuted) }
     }
 
-    fun setDialing(address: Uri) {
+    /** The user (or the system UI) ended the call: tear the Telecom call down at once, SIP BYE/CANCEL follows. */
+    private fun hangupLocally() {
+        val id = sipCallId
+        finish(DisconnectCause(DisconnectCause.LOCAL))
+        if (id != null) SipRuntime.hangup(id)
+    }
+
+    fun prepareOutgoing(address: Uri) {
         outgoing = true
         setAddress(address, TelecomManager.PRESENTATION_ALLOWED)
-        // Telecom creates outgoing Connection objects in STATE_DIALING itself.
-        // Do not transition the Connection before ConnectionService returns it.
+        // A new Connection starts in STATE_NEW; Telecom keeps the call in "connecting" (no ringback,
+        // wrong audio mode, no dial UI) until the ConnectionService moves it to DIALING.
+        setDialing()
     }
     fun setIncoming(address: Uri, displayName: String?) {
         setAddress(address, TelecomManager.PRESENTATION_ALLOWED)
@@ -53,13 +64,29 @@ class SipConnection : Connection() {
         // Telecom ringing state. Keep the outgoing Connection in STATE_DIALING.
         if (!outgoing && state != STATE_DISCONNECTED) setRinging()
     }
-    fun sipConnected() { if (state != STATE_DISCONNECTED) setActive() }
-    fun sipEnded(reason: String? = null) {
-        if (state != STATE_DISCONNECTED) setDisconnected(DisconnectCause(DisconnectCause.LOCAL, reason))
-        destroy()
+    fun sipConnected() { if (!finished && state != STATE_DISCONNECTED) setActive() }
+
+    /** The SIP call ended (remote hangup, busy, 4xx/5xx, cancel...). Maps the SIP outcome to a Telecom cause. */
+    fun sipEnded(reason: String?, statusCode: Int, wasAnswered: Boolean) {
+        val cause = when {
+            wasAnswered -> DisconnectCause(DisconnectCause.REMOTE)
+            statusCode == 486 || statusCode == 600 -> DisconnectCause(DisconnectCause.BUSY)
+            statusCode == 603 -> DisconnectCause(DisconnectCause.REJECTED)
+            statusCode == 487 && !outgoing -> DisconnectCause(DisconnectCause.MISSED)
+            statusCode >= 400 -> errorCause("SIP $statusCode ${reason.orEmpty()}".trim(), "sip-$statusCode")
+            else -> DisconnectCause(DisconnectCause.REMOTE)
+        }
+        finish(cause)
     }
-    fun sipFailed(reason: String) {
-        if (state != STATE_DISCONNECTED) setDisconnected(DisconnectCause(DisconnectCause.ERROR, reason))
+    fun sipFailed(reason: String) = finish(errorCause(reason, "sip-failure"))
+
+    private fun errorCause(description: String, reason: String) =
+        DisconnectCause(DisconnectCause.ERROR, "SIP call failed", description, reason)
+
+    private fun finish(cause: DisconnectCause) {
+        if (finished) return
+        finished = true
+        if (state != STATE_DISCONNECTED) setDisconnected(cause)
         destroy()
     }
 }

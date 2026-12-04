@@ -1,6 +1,6 @@
 # SIP Bridge — Android SIP / Telecom integration
 
-**Status: active implementation, not yet acceptance-tested.** The app source now contains a PJSUA2 adapter, a Telecom-managed `ConnectionService` bridge, account persistence, SIP URI dialing, and a native PJSIP build script. This is not yet a verified release: this build environment has no Android SDK, Android NDK, Gradle executable, or ADB, and therefore no APK or device test can honestly be reported.
+**Status: v7 — outgoing-call fixes applied (see [docs/V7_CALL_FIX.md](docs/V7_CALL_FIX.md)); not yet device-tested.** The app source now contains a PJSUA2 adapter, a Telecom-managed `ConnectionService` bridge, account persistence, SIP URI dialing, and a native PJSIP build script. This is not yet a verified release: this build environment has no Android SDK, Android NDK, Gradle executable, or ADB, and therefore no APK or device test can honestly be reported.
 
 ## Architecture
 
@@ -26,9 +26,9 @@ The stock dialer's numeric keypad is not assumed to accept SIP usernames. Enter 
 ## First-use test procedure
 
 1. Launch the app and add a SIP account. For SIP2SIP, use the username/password you created with the provider and domain `sip2sip.info`; do not assume a server IP.
-2. Open Android calling-account settings from the app and enable SIP Bridge for the account.
+2. Open Android calling-account settings from the app (Phone app → ⋮ → Settings → Calling accounts) and switch on "SIP Bridge · …". Telecom ignores calls for a disabled account.
 3. Wait for successful SIP registration (registration-state display is not yet complete in the UI; inspect Logcat / PJSIP diagnostics during this alpha).
-4. Dial `3333@sip2sip.info` or `4444@sip2sip.info` only if these test services are currently documented by the provider, or call a destination you control.
+4. Dial `3333@sip2sip.info` (or just `3333`, which is completed with the account domain) or `4444@sip2sip.info` only if these test services are currently documented by the provider, or call a destination you control.
 5. Verify the default in-call UI appears, then verify answer/hangup/audio/mute/hold.
 6. For incoming tests, register the account from another SIP endpoint and verify Telecom shows the incoming call.
 

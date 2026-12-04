@@ -8,18 +8,26 @@ interface SipEngine {
         fun onRinging(callId: String)
         fun onConnected(callId: String)
         fun onHeld(callId: String, held: Boolean)
-        fun onEnded(callId: String, reason: String?)
+        /**
+         * @param statusCode last SIP status code of the call (e.g. 486 Busy, 404 Not Found, 200 BYE)
+         * @param wasAnswered true if the call reached the CONFIRMED (answered) state before ending
+         */
+        fun onEnded(callId: String, reason: String?, statusCode: Int, wasAnswered: Boolean)
         fun onFailed(callId: String?, reason: String)
         fun onIncoming(callId: String, accountId: String, from: String, displayName: String?)
     }
 
     fun setEvents(events: Events)
-    /** Supplies the active Android network's DNS servers before PJSIP starts. */
+    /** Supplies the active Android network's DNS servers. Must be called before [start]. */
     fun setDnsServers(servers: List<String>)
+    val isStarted: Boolean
     suspend fun start()
+    /** Called when the Android network changed after [start]: updates DNS servers and re-binds SIP transports. */
+    suspend fun updateNetwork(dnsServers: List<String>): Result<Unit>
     suspend fun register(account: SipAccount): Result<Unit>
     suspend fun unregister(accountId: String): Result<Unit>
-    suspend fun invite(accountId: String, destination: String): Result<String>
+    /** [callId] is chosen by the caller so that every event for the call can be routed from the very first callback. */
+    suspend fun invite(accountId: String, destination: String, callId: String): Result<Unit>
     suspend fun answer(callId: String): Result<Unit>
     suspend fun reject(callId: String): Result<Unit>
     suspend fun hangup(callId: String): Result<Unit>
@@ -31,6 +39,10 @@ interface SipEngine {
 /** Keeps SIP destinations as SIP URIs. It deliberately rejects tel: and emergency-number input. */
 object SipUriValidator {
     private val forbidden = Regex("[\\s<>\\\"{}|\\\\^`]")
+    private val bareExtension = Regex("^[A-Za-z0-9_.+*#-]+$")
+    /** Numbers that must never be treated as "just an extension on the SIP provider". */
+    private val emergencyNumbers = setOf("112", "911", "999", "000", "110", "119", "933")
+
     fun normalize(input: String): String? {
         val raw = input.trim()
         if (raw.isEmpty() || raw.startsWith("tel:", true) || forbidden.containsMatchIn(raw)) return null
@@ -45,5 +57,17 @@ object SipUriValidator {
         if (at <= 0 || at == body.lastIndex || body.substring(at + 1).isBlank()) return null
         if (body.substring(at + 1).contains(' ')) return null
         return uri
+    }
+
+    /**
+     * Like [normalize], but a bare extension such as `3333` is completed with the selected
+     * account's SIP domain (`3333@sip2sip.info`), because that is how SIP dialing works.
+     */
+    fun normalizeForAccount(input: String, accountDomain: String): String? {
+        normalize(input)?.let { return it }
+        val raw = input.trim()
+        if (raw.isEmpty() || raw.contains('@') || raw.contains(':')) return null
+        if (!bareExtension.matches(raw) || raw in emergencyNumbers || accountDomain.isBlank()) return null
+        return normalize("$raw@${accountDomain.trim()}")
     }
 }

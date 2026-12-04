@@ -1,7 +1,10 @@
 package org.example.sipbridge
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.net.Uri
 import android.os.Bundle
 import android.telecom.TelecomManager
@@ -55,16 +58,17 @@ class MainActivity : ComponentActivity() {
                 },
                 onDelete = { id -> SipRuntime.unregister(id); AccountStore(this).delete(id) },
                 onCall = { destination, accountId ->
+                    val account = AccountStore(this).get(accountId) ?: return@SipHome "Select a saved SIP account first"
+                    val uri = SipUriValidator.normalizeForAccount(destination, account.domain)
+                        ?: return@SipHome "Enter a SIP address like alice@sip2sip.info, or just an extension (e.g. 3333) to call it on ${account.domain}"
                     val now = android.os.SystemClock.elapsedRealtime()
-                    if (now - lastCallRequestAt < 2500L) {
+                    if (now - lastCallRequestAt < 2000L) {
                         return@SipHome "Call request already submitted. Please wait before trying again."
                     }
                     lastCallRequestAt = now
-                    val uri = SipUriValidator.normalize(destination) ?: return@SipHome "Enter a valid SIP URI, e.g. alice@sip2sip.info"
-                    val account = AccountStore(this).get(accountId) ?: return@SipHome "Select a saved SIP account first"
-                    SipRuntime.registrationProblem(account.id)?.let { problem ->
-                        return@SipHome problem
-                    }
+                    // Android Telecom only routes plain sip: addresses (it drops sips:). Transport security
+                    // (TLS/SRTP) is decided by the account settings, not by the URI scheme.
+                    val telecomUri = if (uri.startsWith("sips:", ignoreCase = true)) "sip:" + uri.substring(5) else uri
                     val telecom = getSystemService(TelecomManager::class.java)
                     val handle = TelecomAccounts.handle(this, account.id)
                     val launch: () -> String = {
@@ -72,13 +76,24 @@ class MainActivity : ComponentActivity() {
                             val extras = Bundle().apply {
                                 putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
                             }
-                            telecom.placeCall(Uri.parse(uri), extras)
-                            "Android Telecom accepted the request. SIP is registered; waiting for the call connection."
+                            telecom.placeCall(Uri.parse(telecomUri), extras)
+                            "Calling $telecomUri through the phone's call screen ..."
                         } catch (e: SecurityException) {
                             "Call permission denied: ${e.message}"
                         } catch (e: Exception) {
                             "Telecom could not place call: ${e.message}"
                         }
+                    }
+                    // Telecom silently ignores calls for a calling account the user has not switched on.
+                    var enabled = TelecomAccounts.isEnabled(this, account.id)
+                    if (enabled == null) {
+                        runCatching { TelecomAccounts.register(this, account) }
+                        enabled = TelecomAccounts.isEnabled(this, account.id)
+                    }
+                    if (enabled == false) {
+                        openCallingAccountSettings()
+                        return@SipHome "First switch on \"${TelecomAccounts.label(account)}\" in the calling-account settings that just opened " +
+                            "(Samsung: Phone app > ⋮ > Settings > Calling accounts), then come back and tap Call again."
                     }
                     val missing = listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE)
                         .filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
@@ -93,9 +108,27 @@ class MainActivity : ComponentActivity() {
                         launch()
                     }
                 },
-                onCallingSettings = { startActivity(Intent(TelecomManager.ACTION_CHANGE_PHONE_ACCOUNTS)) }
+                onCallingSettings = { openCallingAccountSettings() }
             )
         } }
+    }
+
+    /** Opens the system calling-account settings; some OEM builds lack the action, so never crash on it. */
+    private fun openCallingAccountSettings() {
+        val candidates = listOf(
+            Intent(TelecomManager.ACTION_CHANGE_PHONE_ACCOUNTS),
+            Intent(TelecomManager.ACTION_SHOW_CALL_SETTINGS),
+            Intent(android.provider.Settings.ACTION_SETTINGS)
+        )
+        for (intent in candidates) {
+            try {
+                startActivity(intent)
+                return
+            } catch (_: ActivityNotFoundException) {
+            } catch (_: SecurityException) {
+            }
+        }
+        android.widget.Toast.makeText(this, "Open the Phone app > Settings > Calling accounts and enable SIP Bridge.", android.widget.Toast.LENGTH_LONG).show()
     }
 }
 
@@ -119,7 +152,13 @@ private fun SipHome(
     var destination by remember { mutableStateOf("") }
     val accountItems = remember { androidx.compose.runtime.mutableStateListOf<SipAccount>().apply { addAll(accounts) } }
     var selectedId by remember { mutableStateOf(accounts.firstOrNull()?.id.orEmpty()) }
-    var status by remember { mutableStateOf("Configure a SIP account, then enable it in Android calling-account settings.") }
+    var status by remember { mutableStateOf(SipRuntime.lastStatus.ifBlank { "Configure a SIP account, then enable it in Android calling-account settings." }) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    DisposableEffect(Unit) {
+        // Live registration / call progress and errors from the SIP engine.
+        SipRuntime.statusListener = { message -> mainHandler.post { status = message } }
+        onDispose { SipRuntime.statusListener = null }
+    }
     var showAccountEditor by remember { mutableStateOf(true) }
     val currentAccount = accountItems.firstOrNull { it.id == selectedId }
 

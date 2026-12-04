@@ -58,3 +58,10 @@ Source inspection identified that v5 did not configure `EpConfig.uaConfig.namese
 PJSIP's SRV resolver is opt-in; without nameservers it uses ordinary hostname resolution.
 v6 passes Android active-network DNS servers into PJSIP before `libInit()` and selects
 transport-specific SRV service URIs. Build and live registration remain unverified.
+
+
+## v7 outgoing-call patch
+
+Compiled (non-UI sources) with Kotlin 2.2.21 against SWIG-generated PJSIP 2.18 bindings + Android 34 stubs; unit logic
+for `SipUriValidator` (incl. Telecom's `%40`-encoded address) exercised. Gradle build, Compose UI compile, APK, device
+and live-SIP testing remain **not run**. See docs/V7_CALL_FIX.md.
