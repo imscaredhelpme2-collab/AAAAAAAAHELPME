@@ -32,12 +32,20 @@ jobs:
         with:
           packages: ''
 
-      - name: Install Android SDK packages
+      
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358'
+
+
+      - name: Install CMake and Ninja
         run: |
-          sdkmanager "platforms;android-36"
-          sdkmanager "build-tools;36.0.0"
-          sdkmanager "ndk;28.2.13676358"
-          sdkmanager "cmake;3.28.3"
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build
+
+          cmake --version
+          ninja --version
 
 
       - name: Set up Gradle 8.13
@@ -107,7 +115,6 @@ jobs:
           OPENSSL_DIR: ${{ github.workspace }}/.android-openssl
         run: |
           set -euxo pipefail
-
           chmod +x scripts/build-pjsip-android.sh
           ./scripts/build-pjsip-android.sh
 
