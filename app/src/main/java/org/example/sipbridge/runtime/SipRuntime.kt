@@ -8,6 +8,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.example.sipbridge.data.AccountStore
 import org.example.sipbridge.data.SipAccount
 import org.example.sipbridge.sip.Pjsua2Engine
@@ -22,15 +24,22 @@ object SipRuntime : SipEngine.Events {
     private val engine: SipEngine = Pjsua2Engine()
     private val connections = ConcurrentHashMap<String, SipConnection>()
     private val accountForCall = ConcurrentHashMap<String, String>()
+    private val engineMutex = Mutex()
+    private val cancelledOutgoing = ConcurrentHashMap.newKeySet<String>()
+    private val outgoingInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var appContext: Context? = null
 
     fun initialize(context: Context) {
         appContext = context.applicationContext
         engine.setEvents(this)
         scope.launch {
-            runCatching { engine.start() }
-            AccountStore(context).all().forEach { account ->
-                runCatching { engine.register(account) }
+            engineMutex.withLock {
+                runCatching { engine.start() }
+                    .onFailure { android.util.Log.e("SipBridge", "PJSIP startup failed", it) }
+                AccountStore(context).all().forEach { account ->
+                    runCatching { engine.register(account) }
+                        .onFailure { android.util.Log.e("SipBridge", "SIP account initialization failed: ${account.id}", it) }
+                }
             }
         }
     }
@@ -38,7 +47,7 @@ object SipRuntime : SipEngine.Events {
     fun register(account: SipAccount) {
         val context = appContext ?: return
         scope.launch {
-            val result = engine.register(account)
+            val result = engineMutex.withLock { engine.register(account) }
             if (result.isSuccess) {
                 runCatching { TelecomAccounts.register(context, account) }
                     .onFailure { android.util.Log.e("SipBridge", "Telecom PhoneAccount registration failed for account=${account.id}", it) }
@@ -55,24 +64,47 @@ object SipRuntime : SipEngine.Events {
         }
     }
 
-    fun attachOutgoing(connection: SipConnection, account: SipAccount, destination: String) {
+    fun attachOutgoing(connection: SipConnection, account: SipAccount, destination: String): Boolean {
+        // A Telecom UI can issue multiple placeCall requests while the first one is pending.
+        // Do not create overlapping SIP INVITEs from repeated taps.
+        if (!outgoingInProgress.compareAndSet(false, true)) return false
         val key = connection.bridgeId
         connections[key] = connection
         accountForCall[key] = account.id
+        android.util.Log.i("SipBridge", "Starting SIP INVITE account=${account.id}, destination=$destination, bridge=$key")
         scope.launch {
-            val result = engine.invite(account.id, destination)
+            val result = runCatching { engineMutex.withLock { engine.invite(account.id, destination) } }
+                .getOrElse { Result.failure(it) }
             result.onSuccess { sipId ->
                 connection.sipCallId = sipId
                 connections.remove(key)
                 accountForCall.remove(key)
+                if (connection.state == android.telecom.Connection.STATE_DISCONNECTED || cancelledOutgoing.remove(key)) {
+                    android.util.Log.w("SipBridge", "Telecom disconnected before SIP INVITE completed; cancelling SIP call $sipId")
+                    scope.launch { engineMutex.withLock { engine.hangup(sipId) } }
+                    outgoingInProgress.set(false)
+                    return@onSuccess
+                }
                 connections[sipId] = connection
                 accountForCall[sipId] = account.id
-            }.onFailure {
+                android.util.Log.i("SipBridge", "SIP INVITE created callId=$sipId; waiting for SIP progress/answer")
+            }.onFailure { error ->
                 connections.remove(key)
                 accountForCall.remove(key)
-                connection.sipFailed(it.message ?: "SIP INVITE failed")
+                outgoingInProgress.set(false)
+                android.util.Log.e("SipBridge", "SIP INVITE failed for account=${account.id}: ${error.message}", error)
+                connection.sipFailed(error.message ?: "SIP INVITE failed")
             }
         }
+        return true
+    }
+
+    fun cancelOutgoing(bridgeId: String) {
+        cancelledOutgoing.add(bridgeId)
+        connections.remove(bridgeId)
+        accountForCall.remove(bridgeId)
+        android.util.Log.i("SipBridge", "Telecom cancelled pending outgoing call bridge=$bridgeId")
+        // The INVITE coroutine will send CANCEL/BYE as soon as PJSIP returns its call id.
     }
 
     fun attachIncoming(sipCallId: String, connection: SipConnection) {
@@ -97,11 +129,16 @@ object SipRuntime : SipEngine.Events {
     override fun onConnected(callId: String) { connections[callId]?.sipConnected() }
     override fun onHeld(callId: String, held: Boolean) { if (held) connections[callId]?.setOnHold() else connections[callId]?.sipConnected() }
     override fun onEnded(callId: String, reason: String?) {
+        outgoingInProgress.set(false)
         val connection = connections.remove(callId)
         connection?.let { connections.remove(it.bridgeId); it.sipEnded(reason) }
         accountForCall.remove(callId)
     }
-    override fun onFailed(callId: String?, reason: String) { callId?.let { connections[it]?.sipFailed(reason) } }
+    override fun onFailed(callId: String?, reason: String) {
+        outgoingInProgress.set(false)
+        android.util.Log.e("SipBridge", "SIP call failed callId=$callId reason=$reason")
+        callId?.let { connections[it]?.sipFailed(reason) }
+    }
     override fun onIncoming(callId: String, accountId: String, from: String, displayName: String?) {
         val context = appContext ?: return
         val account = AccountStore(context).get(accountId) ?: run { reject(callId); return }

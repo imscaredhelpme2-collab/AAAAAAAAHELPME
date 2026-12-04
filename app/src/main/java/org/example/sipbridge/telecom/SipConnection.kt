@@ -10,6 +10,7 @@ import java.util.UUID
 class SipConnection : Connection() {
     val bridgeId: String = UUID.randomUUID().toString()
     @Volatile var sipCallId: String? = null
+    @Volatile private var outgoing: Boolean = false
 
     init {
         setAudioModeIsVoip(true)
@@ -18,7 +19,10 @@ class SipConnection : Connection() {
 
     override fun onAnswer() { sipCallId?.let(SipRuntime::answer) }
     override fun onReject() { sipCallId?.let(SipRuntime::reject); sipEnded("Call rejected") }
-    override fun onDisconnect() { sipCallId?.let(SipRuntime::hangup) }
+    override fun onDisconnect() {
+        val id = sipCallId
+        if (id != null) SipRuntime.hangup(id) else SipRuntime.cancelOutgoing(bridgeId)
+    }
     override fun onHold() { sipCallId?.let { SipRuntime.hold(it, true) } }
     override fun onPlayDtmfTone(digit: Char) { sipCallId?.let { SipRuntime.dtmf(it, digit) } }
     override fun onStopDtmfTone() { /* RFC 4733 event is sent as a complete digit by PJSIP. */ }
@@ -34,15 +38,21 @@ class SipConnection : Connection() {
     }
 
     fun setDialing(address: Uri) {
+        outgoing = true
         setAddress(address, TelecomManager.PRESENTATION_ALLOWED)
-        setDialing()
+        // Telecom creates outgoing Connection objects in STATE_DIALING itself.
+        // Do not transition the Connection before ConnectionService returns it.
     }
     fun setIncoming(address: Uri, displayName: String?) {
         setAddress(address, TelecomManager.PRESENTATION_ALLOWED)
         if (!displayName.isNullOrBlank()) setCallerDisplayName(displayName, TelecomManager.PRESENTATION_ALLOWED)
         setRinging()
     }
-    fun sipRinging() { if (state != STATE_DISCONNECTED) setRinging() }
+    fun sipRinging() {
+        // SIP 180 Ringing is early progress for an OUTGOING call, not an incoming
+        // Telecom ringing state. Keep the outgoing Connection in STATE_DIALING.
+        if (!outgoing && state != STATE_DISCONNECTED) setRinging()
+    }
     fun sipConnected() { if (state != STATE_DISCONNECTED) setActive() }
     fun sipEnded(reason: String? = null) {
         if (state != STATE_DISCONNECTED) setDisconnected(DisconnectCause(DisconnectCause.LOCAL, reason))

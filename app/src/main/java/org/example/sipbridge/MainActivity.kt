@@ -28,6 +28,7 @@ import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     private var pendingCall: (() -> Unit)? = null
+    @Volatile private var lastCallRequestAt = 0L
     private val callPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
         val action = pendingCall
         pendingCall = null
@@ -54,6 +55,11 @@ class MainActivity : ComponentActivity() {
                 },
                 onDelete = { id -> SipRuntime.unregister(id); AccountStore(this).delete(id) },
                 onCall = { destination, accountId ->
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - lastCallRequestAt < 2500L) {
+                        return@SipHome "Call request already submitted. Please wait before trying again."
+                    }
+                    lastCallRequestAt = now
                     val uri = SipUriValidator.normalize(destination) ?: return@SipHome "Enter a valid SIP URI, e.g. alice@sip2sip.info"
                     val account = AccountStore(this).get(accountId) ?: return@SipHome "Select a saved SIP account first"
                     val telecom = getSystemService(TelecomManager::class.java)

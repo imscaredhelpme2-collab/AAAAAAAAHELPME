@@ -30,3 +30,15 @@ Source inspection and patch consistency checks were performed. This environment 
 contain Gradle, an Android SDK/NDK, or ADB, so an Android compile, APK build, emulator run,
 and real-device SIP call could not be performed here. PJSUA2 generated bindings/native
 libraries are still required as described in `docs/PJSIP_BUILD.md`.
+
+
+## Follow-up call lifecycle patch
+
+- Outgoing `Connection` objects no longer transition state before being returned from `onCreateOutgoingConnection`; Telecom owns the initial `STATE_DIALING` transition.
+- SIP 180 Ringing for an outgoing INVITE no longer incorrectly changes the Telecom connection to the incoming-call `STATE_RINGING` state.
+- Repeated taps / duplicate Telecom requests are debounced and a second overlapping outgoing SIP INVITE is rejected.
+- If Telecom disconnects the connection while PJSIP is still creating the INVITE, the bridge now cancels the resulting SIP call as soon as its call ID is available.
+- PJSIP operations are serialized during startup, registration, and outgoing INVITE creation to avoid racing endpoint initialization against a call request.
+- Added Logcat markers for `onCreateOutgoingConnection`, INVITE start/success/failure, duplicate requests, and premature Telecom disconnects.
+
+For diagnosis, capture `adb logcat -c` then `adb logcat -v time -s SipBridge:I TelecomFramework:I Telecom:I PJSIP:I AndroidRuntime:E`. If `onCreateOutgoingConnection` never appears, the issue is PhoneAccount enablement/Telecom binding rather than SIP signaling. If it appears and `SIP INVITE failed` follows, inspect that exact error and the account registration log.

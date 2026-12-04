@@ -13,6 +13,7 @@ class SipConnectionService : ConnectionService() {
         connectionManagerPhoneAccount: android.telecom.PhoneAccountHandle?,
         request: ConnectionRequest
     ): Connection {
+        android.util.Log.i("SipBridge", "onCreateOutgoingConnection: address=${request.address}, account=${request.accountHandle?.id}")
         val uri = request.address
         if (uri == null || uri.scheme !in listOf("sip", "sips") || SipUriValidator.normalize(uri.toString()) == null) {
             return Connection.createFailedConnection(DisconnectCause(DisconnectCause.ERROR, "A valid SIP/SIPS URI is required"))
@@ -23,7 +24,11 @@ class SipConnectionService : ConnectionService() {
             ?: return Connection.createFailedConnection(DisconnectCause(DisconnectCause.ERROR, "SIP account not found"))
         val connection = SipConnection()
         connection.setDialing(uri)
-        SipRuntime.attachOutgoing(connection, account, uri.toString())
+        val accepted = SipRuntime.attachOutgoing(connection, account, uri.toString())
+        if (!accepted) {
+            android.util.Log.w("SipBridge", "Rejecting duplicate outgoing call request")
+            return Connection.createFailedConnection(DisconnectCause(DisconnectCause.BUSY, "Another SIP call is already being started"))
+        }
         return connection
     }
 
@@ -36,6 +41,7 @@ class SipConnectionService : ConnectionService() {
         val address = request.extras?.getParcelable<android.net.Uri>(android.telecom.TelecomManager.EXTRA_INCOMING_CALL_ADDRESS)
             ?: request.address
             ?: android.net.Uri.parse("sip:unknown")
+        android.util.Log.i("SipBridge", "onCreateIncomingConnection: callId=$callId address=$address")
         val connection = SipConnection()
         connection.setIncoming(address, request.extras?.getString("displayName"))
         SipRuntime.attachIncoming(callId, connection)
