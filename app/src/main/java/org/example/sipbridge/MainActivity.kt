@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.provider.Settings
 import android.telecom.TelecomManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -64,7 +63,7 @@ class MainActivity : ComponentActivity() {
                         "Microphone permission is required before placing a call."
                     } else { launch(); "Call request submitted to Android Telecom." }
                 },
-                onCallingSettings = { startActivity(Intent(Settings.ACTION_MANAGE_PHONE_ACCOUNTS)) }
+                onCallingSettings = { startActivity(Intent(TelecomManager.ACTION_CHANGE_PHONE_ACCOUNTS)) }
             )
         } }
     }

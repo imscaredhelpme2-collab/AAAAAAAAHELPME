@@ -78,7 +78,7 @@ class Pjsua2Engine : SipEngine {
                 regConfig.timeoutSec = account.registrationExpirySeconds.toLong()
                 regConfig.retryIntervalSec = 10L
                 sipConfig.transportId = transportId
-                sipConfig.udpKaIntervalSec = account.keepAliveSeconds.toLong()
+                natConfig.udpKaIntervalSec = account.keepAliveSeconds.toLong()
                 sipConfig.authCreds.add(AuthCredInfo("Digest", "*", account.authUsername.ifBlank { account.username }, 0, account.password))
                 if (account.outboundProxy.isNotBlank()) {
                     val proxy = if (account.outboundProxy.startsWith("sip:") || account.outboundProxy.startsWith("sips:")) account.outboundProxy else "sip:${account.outboundProxy}"

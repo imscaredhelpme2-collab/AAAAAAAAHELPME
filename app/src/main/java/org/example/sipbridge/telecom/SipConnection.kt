@@ -3,6 +3,7 @@ package org.example.sipbridge.telecom
 import android.net.Uri
 import android.telecom.Connection
 import android.telecom.DisconnectCause
+import android.telecom.TelecomManager
 import org.example.sipbridge.runtime.SipRuntime
 import java.util.UUID
 
@@ -33,12 +34,12 @@ class SipConnection : Connection() {
     }
 
     fun setDialing(address: Uri) {
-        setAddress(address, PRESENTATION_ALLOWED)
+        setAddress(address, TelecomManager.PRESENTATION_ALLOWED)
         setDialing()
     }
     fun setIncoming(address: Uri, displayName: String?) {
-        setAddress(address, PRESENTATION_ALLOWED)
-        if (!displayName.isNullOrBlank()) setCallerDisplayName(displayName, PRESENTATION_ALLOWED)
+        setAddress(address, TelecomManager.PRESENTATION_ALLOWED)
+        if (!displayName.isNullOrBlank()) setCallerDisplayName(displayName, TelecomManager.PRESENTATION_ALLOWED)
         setRinging()
     }
     fun sipRinging() { if (state != STATE_DISCONNECTED) setRinging() }
