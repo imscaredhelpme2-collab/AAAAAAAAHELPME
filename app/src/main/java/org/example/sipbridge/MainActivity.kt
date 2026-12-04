@@ -113,7 +113,7 @@ private fun SipHome(
     var authUser by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var domain by remember { mutableStateOf("sip2sip.info") }
-    var proxy by remember { mutableStateOf("proxy.sipthor.net:5061") }
+    var proxy by remember { mutableStateOf("") }
     var portText by remember { mutableStateOf("5061") }
     var transport by remember { mutableStateOf(Transport.TLS) }
     var destination by remember { mutableStateOf("") }
@@ -158,7 +158,7 @@ private fun SipHome(
                 }, label = { Text(t.name) }) }
             } }
             item { OutlinedTextField(portText, { portText = it.filter(Char::isDigit) }, label = { Text("Outbound proxy port") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth()) }
-            item { Text("SIP2SIP: username/password from signup, domain sip2sip.info, outbound proxy proxy.sipthor.net. TLS uses proxy port 5061; UDP/TCP use 5060. The registrar is discovered through DNS.", style = MaterialTheme.typography.bodySmall) }
+            item { Text("SIP2SIP: use your signup username/password and domain sip2sip.info. Leave outbound proxy blank so SIP2SIP server and transport are discovered using DNS (RFC 3263). Only enter a proxy if your provider specifically instructs you to.", style = MaterialTheme.typography.bodySmall) }
             item { Button(onClick = {
                 val port = portText.toIntOrNull()
                 if (username.isBlank() || password.isBlank() || domain.isBlank() || port == null || port !in 1..65535) status = "Enter a username, password, domain and valid port"

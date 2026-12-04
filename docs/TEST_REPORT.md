@@ -50,3 +50,11 @@ Use `adb shell dumpsys telecom`, inspect Android calling-account settings, and c
 - Provider-specific behavior follows the current SIP2SIP settings page.
 
 This source patch has not been compiled or exercised against a live SIP2SIP account in this environment.
+
+
+## v6 SIP2SIP DNS resolver patch
+
+Source inspection identified that v5 did not configure `EpConfig.uaConfig.nameserver`.
+PJSIP's SRV resolver is opt-in; without nameservers it uses ordinary hostname resolution.
+v6 passes Android active-network DNS servers into PJSIP before `libInit()` and selects
+transport-specific SRV service URIs. Build and live registration remain unverified.

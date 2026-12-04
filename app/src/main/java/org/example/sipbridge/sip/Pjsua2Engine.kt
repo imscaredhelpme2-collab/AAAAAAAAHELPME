@@ -30,8 +30,13 @@ class Pjsua2Engine : SipEngine {
     private val calls = ConcurrentHashMap<String, NativeCall>()
     private val nativeToPublic = ConcurrentHashMap<Int, String>()
     private val transports = ConcurrentHashMap<String, Int>()
+    @Volatile private var configuredDnsServers: List<String> = emptyList()
 
     override fun setEvents(events: SipEngine.Events) { this.events = events }
+
+    override fun setDnsServers(servers: List<String>) {
+        configuredDnsServers = servers.filter { it.isNotBlank() }.distinct().take(4)
+    }
 
     override suspend fun start() = withContext(Dispatchers.IO) {
         if (started.compareAndSet(false, true)) {
@@ -41,8 +46,20 @@ class Pjsua2Engine : SipEngine {
                 val ep = Endpoint()
                 ep.libCreate()
                 val cfg = EpConfig()
-                cfg.logConfig.level = 0
-                cfg.logConfig.consoleLevel = 0
+                // Enable PJSIP diagnostics so the actual SIP transaction and DNS
+                // resolver decisions are visible in Android logcat during testing.
+                cfg.logConfig.level = 5
+                cfg.logConfig.consoleLevel = 4
+                // PJSIP does NOT enable its SRV resolver merely because the registrar
+                // is a hostname. Supplying DNS servers enables its asynchronous SRV/A
+                // resolver (PJSIP 2.18 UaConfig.nameserver).
+                configuredDnsServers.forEach { dns ->
+                    cfg.uaConfig.nameserver.add(dns)
+                }
+                android.util.Log.i(
+                    "SipBridge",
+                    "PJSIP DNS SRV resolver ${if (configuredDnsServers.isEmpty()) "DISABLED (no DNS servers supplied)" else "enabled; nameservers=${configuredDnsServers.joinToString()}"}"
+                )
                 ep.libInit(cfg)
                 endpoint = ep
                 ep.libStart()
@@ -60,36 +77,73 @@ class Pjsua2Engine : SipEngine {
             require(account.username.isNotBlank() && account.password.isNotBlank() && account.domain.isNotBlank()) { "Account credentials and domain are required" }
             accounts[account.id]?.let { return@runCatching Unit }
             val ep = checkNotNull(endpoint)
-            val transport = when (account.transport) {
-                Transport.UDP -> pjsip_transport_type_e.PJSIP_TRANSPORT_UDP
-                Transport.TCP -> pjsip_transport_type_e.PJSIP_TRANSPORT_TCP
-                Transport.TLS -> pjsip_transport_type_e.PJSIP_TRANSPORT_TLS
+            val isSip2Sip = account.domain.equals("sip2sip.info", ignoreCase = true)
+            // v4 prefilled this proxy value. Treat it as the old default, not an
+            // explicit user override, so upgraded accounts also return to DNS discovery.
+            val isLegacySip2SipProxy = account.outboundProxy.trim().matches(
+                Regex("(?i)^(sip:|sips:)?proxy\\.sipthor\\.net(:\\d+)?(;.*)?$")
+            )
+            val useSip2SipDns = isSip2Sip && (account.outboundProxy.isBlank() || isLegacySip2SipProxy)
+            if (useSip2SipDns && configuredDnsServers.isEmpty()) {
+                error("SIP2SIP needs DNS SRV discovery, but Android did not provide DNS servers. Reconnect to a network and retry.")
             }
-            val transportKey = "${account.transport}:${account.port}"
-            val transportId = synchronized(transports) {
-                transports[transportKey] ?: run {
-                    // Bind the local SIP socket to an OS-assigned port. account.port is the
-                    // provider's remote outbound-proxy port, not our local listening port.
-                    val transportConfig = TransportConfig().apply { port = 0L }
-                    ep.transportCreate(transport, transportConfig).also { transports[transportKey] = it }
+            // SIP2SIP explicitly requires RFC 3263 NAPTR/SRV/A discovery. For this
+            // provider, do not pin a transport, local socket, proxy host, or port:
+            // let PJSIP resolve sip2sip.info and choose the advertised service.
+            // Other providers may still use the manually configured transport.
+            val transportId = if (useSip2SipDns) {
+                // Make each advertised transport available, but leave transportId
+                // unset so RFC3263 service discovery, not the UI default, chooses it.
+                synchronized(transports) {
+                    listOf(
+                        "UDP" to pjsip_transport_type_e.PJSIP_TRANSPORT_UDP,
+                        "TCP" to pjsip_transport_type_e.PJSIP_TRANSPORT_TCP,
+                        "TLS" to pjsip_transport_type_e.PJSIP_TRANSPORT_TLS
+                    ).forEach { (name, type) ->
+                        if (!transports.containsKey("SIP2SIP:$name")) {
+                            val localConfig = TransportConfig().apply { port = 0L }
+                            transports["SIP2SIP:$name"] = ep.transportCreate(type, localConfig)
+                        }
+                    }
+                }
+                -1
+            } else {
+                val transport = when (account.transport) {
+                    Transport.UDP -> pjsip_transport_type_e.PJSIP_TRANSPORT_UDP
+                    Transport.TCP -> pjsip_transport_type_e.PJSIP_TRANSPORT_TCP
+                    Transport.TLS -> pjsip_transport_type_e.PJSIP_TRANSPORT_TLS
+                }
+                val transportKey = "${account.transport}:${account.port}"
+                synchronized(transports) {
+                    transports[transportKey] ?: run {
+                        val transportConfig = TransportConfig().apply { port = 0L }
+                        ep.transportCreate(transport, transportConfig).also { transports[transportKey] = it }
+                    }
                 }
             }
             val cfg = AccountConfig().apply {
-                // SIP2SIP requires RFC 3263 DNS discovery for sip2sip.info. Do not
-                // append :5061 (or any fixed port) to the registrar URI.
+                // Keep the public AoR as SIP, but choose a transport-specific service
+                // URI so PJSIP (which supports SRV/A but not NAPTR) queries the right
+                // RFC 3263 SRV owner. TLS uses _sips._tcp; UDP/TCP use _sip._udp/_sip._tcp.
                 idUri = "sip:${account.username}@${account.domain}"
-                regConfig.registrarUri = "sip:${account.domain}"
+                regConfig.registrarUri = if (useSip2SipDns) {
+                    when (account.transport) {
+                        Transport.TLS -> "sips:${account.domain}"
+                        Transport.TCP -> "sip:${account.domain};transport=tcp"
+                        Transport.UDP -> "sip:${account.domain};transport=udp"
+                    }
+                } else {
+                    "sip:${account.domain}:${account.port}"
+                }
                 regConfig.timeoutSec = account.registrationExpirySeconds.toLong()
                 regConfig.retryIntervalSec = 10L
-                sipConfig.transportId = transportId
+                if (transportId >= 0) sipConfig.transportId = transportId
                 natConfig.udpKaIntervalSec = account.keepAliveSeconds.toLong()
                 sipConfig.authCreds.add(AuthCredInfo("Digest", "*", account.authUsername.ifBlank { account.username }, 0, account.password))
-                val isSip2Sip = account.domain.equals("sip2sip.info", ignoreCase = true)
-                // SIP2SIP's documented outbound proxy is proxy.sipthor.net. TLS
-                // specifically uses port 5061; UDP/TCP use port 5060.
-                val configuredProxy = account.outboundProxy.ifBlank {
-                    if (isSip2Sip) "proxy.sipthor.net:${account.port}" else ""
-                }
+                // Do not auto-populate proxy.sipthor.net for SIP2SIP. Its own
+                // documentation says to discover servers/transports via RFC3263.
+                // A user-supplied proxy is honored only when explicitly configured.
+                val configuredProxy = if (useSip2SipDns) "" else account.outboundProxy.trim()
                 if (configuredProxy.isNotBlank()) {
                     val hasScheme = configuredProxy.startsWith("sip:") || configuredProxy.startsWith("sips:")
                     var proxy = if (hasScheme) configuredProxy else "sip:$configuredProxy"
@@ -103,7 +157,7 @@ class Pjsua2Engine : SipEngine {
                     }
                     sipConfig.proxies.add(if (proxy.contains(";lr")) proxy else "$proxy;lr")
                 }
-                if (account.useSrtp && account.transport == Transport.TLS) {
+                if (!useSip2SipDns && account.useSrtp && account.transport == Transport.TLS) {
                     mediaConfig.srtpUse = 1 // PJMEDIA_SRTP_OPTIONAL
                     mediaConfig.srtpSecureSignaling = 1 // require TLS for SDES keying
                 }
@@ -167,7 +221,17 @@ class Pjsua2Engine : SipEngine {
         override fun onRegState(prm: OnRegStateParam) {
             val info = runCatching { this.info }.getOrNull()
             val registered = info?.regIsActive == true && info.regStatus.toInt() in 200..299
-            events?.onRegistration(accountId, registered, "SIP registration status ${info?.regStatus ?: prm.code}")
+            val code = info?.regStatus ?: prm.code
+            val reason = runCatching { info?.regStatusText }.getOrNull()?.toString()?.takeIf { it.isNotBlank() }
+            val active = info?.regIsActive
+            val detail = buildString {
+                append("SIP REGISTER response ")
+                append(code)
+                if (reason != null) append(" (").append(reason).append(")")
+                append("; active=").append(active)
+            }
+            android.util.Log.i("SipBridge", "Registration account=$accountId registered=$registered detail=$detail")
+            events?.onRegistration(accountId, registered, detail)
         }
         override fun onIncomingCall(prm: OnIncomingCallParam) {
             val call = NativeCall(this, prm.callId)

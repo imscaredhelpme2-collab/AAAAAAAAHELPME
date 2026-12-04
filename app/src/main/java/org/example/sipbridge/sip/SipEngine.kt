@@ -14,6 +14,8 @@ interface SipEngine {
     }
 
     fun setEvents(events: Events)
+    /** Supplies the active Android network's DNS servers before PJSIP starts. */
+    fun setDnsServers(servers: List<String>)
     suspend fun start()
     suspend fun register(account: SipAccount): Result<Unit>
     suspend fun unregister(accountId: String): Result<Unit>

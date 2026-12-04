@@ -1,17 +1,16 @@
 # SIP registration 502/503 diagnosis
 
-The device log reports repeated `SIP registration status 502` and `503`, with `registered=false`. These are SIP server-side 5xx responses, not Android Telecom status codes.
+The user's device reports repeated `SIP registration status 502` and `registered=false`. The SIP2SIP status page currently reports SIP services and DNS operational, but a general status page cannot establish whether a particular account/transaction is being rejected.
 
-Source inspection found a concrete SIP2SIP configuration mismatch in the previous app build:
-- It constructed the registrar URI with the account's proxy port (`sip2sip.info:5061` for TLS), although SIP2SIP requires DNS-based server discovery for the registrar domain.
-- It left the documented outbound proxy blank by default.
-- It used the remote proxy port as the local PJSIP listening port.
+Important correction to the previous source patch: SIP2SIP's official settings page explicitly requires RFC 3263 DNS discovery (NAPTR + SRV + A) and says not to hardcode server host/transport values. Although `proxy.sipthor.net` and ports are listed for manual configuration, the client should prefer DNS discovery when supported.
 
-The SIP2SIP-specific patch now:
-- Uses `sip:sip2sip.info` as the registrar URI with no fixed port, allowing RFC 3263 DNS discovery.
-- Defaults the outbound proxy to `proxy.sipthor.net:<port>`.
-- Uses proxy port 5061 for TLS and 5060 for UDP/TCP.
-- Keeps the selected transport on the proxy route.
-- Binds the local PJSIP transport to an OS-assigned port rather than the provider's remote port.
+This patch changes SIP2SIP accounts with a blank outbound proxy to:
+- Use `sip:<username>@sip2sip.info` as the AOR.
+- Use `sip:sip2sip.info` as the registrar URI without a fixed port or transport parameter.
+- Leave PJSIP's transport selection unset so its resolver can perform DNS service discovery.
+- Leave the outbound proxy unset.
+- Include the PJSIP registration response reason text (when available) and active state in app diagnostics.
 
-This fixes the app's known SIP2SIP endpoint configuration errors. It cannot guarantee that a 502/503 will disappear: the provider's proxy/upstream service may still be returning the response. If it persists, collect the REGISTER response details and provider-side logs. Never share SIP passwords or Authorization headers.
+The previous v4 default `proxy.sipthor.net:5061` is deliberately not auto-applied. For a manually configured proxy, SIP2SIP lists UDP/TCP port 5060 and TLS port 5061; TLS requires the port suffix on the outbound proxy.
+
+If 502/503 persists, inspect the actual REGISTER request and SIP response. SIP2SIP's own troubleshooting page asks users to inspect packets sent/received for registration failures and to use the account History tab's Trace link for failed sessions. Never share passwords or Authorization headers.

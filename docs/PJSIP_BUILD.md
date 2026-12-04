@@ -49,7 +49,7 @@ The implementation is source-integrated but **not compiled or runtime-verified i
 ## Security configuration
 
 - OpenSSL is required at configure time. TLS certificate verification must remain enabled; never set `verifyServer=false` or `verifyClient=false` to work around certificate errors.
-- The current UI selects TLS/TCP/UDP and server port. TLS uses the PJSIP TLS transport; providers must support it.
+- For generic providers the UI can select TLS/TCP/UDP and a proxy port. SIP2SIP accounts using automatic RFC3263 discovery leave account transport selection unset; UDP, TCP, and TLS local transports are created on OS-assigned ports so the resolver can select the provider-advertised service.
 - The Kotlin adapter requests optional SRTP only when the account uses TLS and `useSrtp=true`, and requires TLS signalling for SDES keying. UDP/TCP accounts do not currently negotiate SRTP. This has not been runtime-tested. Mandatory SRTP policy and per-account STUN/TURN credentials are not yet exposed or wired.
 - PJSIP supports SRTP via `AccountMediaConfig.srtpUse` and can require TLS signalling with `srtpSecureSignaling=1`; see the official SRTP guide before enabling it.
 

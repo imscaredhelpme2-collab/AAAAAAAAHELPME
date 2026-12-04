@@ -2,6 +2,7 @@ package org.example.sipbridge.runtime
 
 import android.content.Context
 import android.net.Uri
+import android.net.ConnectivityManager
 import android.os.Bundle
 import android.telecom.TelecomManager
 import kotlinx.coroutines.CoroutineScope
@@ -39,8 +40,22 @@ object SipRuntime : SipEngine.Events {
     }
 
     fun initialize(context: Context) {
-        appContext = context.applicationContext
+        val app = context.applicationContext
+        appContext = app
         engine.setEvents(this)
+        // PJSIP's SRV resolver is opt-in. Pass the DNS servers of the currently
+        // active Android network before start()/libInit(), so SIP2SIP service
+        // discovery uses the same resolver configuration as the phone.
+        val dnsServers = runCatching {
+            val cm = app.getSystemService(ConnectivityManager::class.java)
+            val network = cm.activeNetwork
+            cm.getLinkProperties(network)?.dnsServers
+                ?.filterNot { it.isAnyLocalAddress || it.isLoopbackAddress || it.isLinkLocalAddress }
+                ?.mapNotNull { it.hostAddress?.substringBefore('%') }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+        engine.setDnsServers(dnsServers)
+        android.util.Log.i("SipBridge", "Active network DNS servers: ${if (dnsServers.isEmpty()) "<none>" else dnsServers.joinToString()}")
         scope.launch {
             engineMutex.withLock {
                 runCatching { engine.start() }
