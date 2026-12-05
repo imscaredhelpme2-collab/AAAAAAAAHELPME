@@ -11,6 +11,7 @@ import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -34,6 +35,16 @@ object SipRuntime : SipEngine.Events {
     private val engine: SipEngine = Pjsua2Engine()
     /** Serialises engine commands (start / register / invite / hangup ...) so they run in the order issued. */
     private val engineMutex = Mutex()
+    /**
+     * Call-control commands (answer / hangup / hold / mute / dtmf) must run in the order the user issued them.
+     * Launching one coroutine per command on Dispatchers.IO does not guarantee that (two quick taps could be
+     * applied reversed, leaving the call stuck muted or on hold), so they go through one FIFO queue.
+     */
+    private val commands = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+    init {
+        scope.launch { for (command in commands) runCatching { command() }.onFailure { Log.w(TAG, "Call command failed: ${it.message}") } }
+    }
+    private fun enqueue(command: suspend () -> Unit) { commands.trySend(command) }
     private val connections = ConcurrentHashMap<String, SipConnection>()
     /** SIP calls that ended before Telecom created their Connection (remote cancelled while ringing). */
     private val endedBeforeAttach = ConcurrentHashMap<String, Int>()
@@ -231,20 +242,31 @@ object SipRuntime : SipEngine.Events {
         connection.sipRinging()
     }
 
-    fun answer(callId: String) { scope.launch {
+    fun answer(callId: String) = enqueue {
         engineMutex.withLock { engine.answer(callId) }.onFailure { connections[callId]?.sipFailed(it.message ?: "Answer failed") }
-    } }
-    fun reject(callId: String) { scope.launch {
+    }
+    fun reject(callId: String) = enqueue {
         engineMutex.withLock { engine.reject(callId) }.onFailure { Log.w(TAG, "Reject failed: ${it.message}") }
-    } }
-    fun hangup(callId: String) { scope.launch {
+    }
+    fun hangup(callId: String) = enqueue {
         engineMutex.withLock { engine.hangup(callId) }.onFailure { Log.w(TAG, "Hangup failed: ${it.message}") }
         connections.remove(callId)
         outgoingInProgress.set(false)
-    } }
-    fun hold(callId: String, hold: Boolean) { scope.launch { engineMutex.withLock { engine.hold(callId, hold) } } }
-    fun mute(callId: String, muted: Boolean) { scope.launch { engineMutex.withLock { engine.mute(callId, muted) } } }
-    fun dtmf(callId: String, digit: Char) { scope.launch { engineMutex.withLock { engine.sendDtmf(callId, digit) } } }
+    }
+    fun hold(callId: String, hold: Boolean) = enqueue {
+        engineMutex.withLock { engine.hold(callId, hold) }.onFailure {
+            Log.e(TAG, "${if (hold) "Hold" else "Unhold"} failed: ${it.message}", it)
+            report("${if (hold) "Hold" else "Resume"} failed: ${it.message}")
+            connections[callId]?.holdFailed(hold)
+        }
+    }
+    fun mute(callId: String, muted: Boolean) = enqueue {
+        engineMutex.withLock { engine.mute(callId, muted) }.onFailure {
+            Log.e(TAG, "${if (muted) "Mute" else "Unmute"} failed: ${it.message}", it)
+            report("${if (muted) "Mute" else "Unmute"} failed: ${it.message}")
+        }
+    }
+    fun dtmf(callId: String, digit: Char) = enqueue { engineMutex.withLock { engine.sendDtmf(callId, digit) } }
 
     // ---- events from the SIP engine (arbitrary threads) ------------------------------------------
 

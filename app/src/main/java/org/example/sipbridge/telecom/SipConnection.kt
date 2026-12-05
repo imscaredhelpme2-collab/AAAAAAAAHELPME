@@ -26,18 +26,43 @@ class SipConnection : Connection() {
     }
     override fun onDisconnect() { hangupLocally() }
     override fun onAbort() { hangupLocally() }
-    override fun onHold() { sipCallId?.let { SipRuntime.hold(it, true) } }
-    override fun onUnhold() { sipCallId?.let { SipRuntime.hold(it, false) } }
+    // Hold/unhold: move the Telecom state immediately so the in-call buttons never stay stuck waiting for
+    // a SIP/media callback; the SIP re-INVITE runs in the background and SipRuntime reverts on failure.
+    override fun onHold() {
+        val id = sipCallId ?: return
+        if (state == STATE_ACTIVE) setOnHold()
+        SipRuntime.hold(id, true)
+    }
+    override fun onUnhold() {
+        val id = sipCallId ?: return
+        if (state == STATE_HOLDING) setActive()
+        SipRuntime.hold(id, false)
+    }
     override fun onPlayDtmfTone(digit: Char) { sipCallId?.let { SipRuntime.dtmf(it, digit) } }
     override fun onStopDtmfTone() { /* RFC 4733 event is sent as a complete digit by PJSIP. */ }
-    @Deprecated("Telecom API 34+ uses onMuteStateChanged")
+
+    // Mute: Android 14+ delivers BOTH onMuteStateChanged and onCallAudioStateChanged (the latter can carry a
+    // stale value and race the former). Listen to exactly one source per OS version.
+    @Volatile private var lastMuted = false
+    private fun applyMute(muted: Boolean) {
+        if (muted == lastMuted) return
+        lastMuted = muted
+        sipCallId?.let { SipRuntime.mute(it, muted) }
+    }
+    @Deprecated("Used below API 34 only; API 34+ uses onMuteStateChanged")
     override fun onCallAudioStateChanged(state: android.telecom.CallAudioState) {
         super.onCallAudioStateChanged(state)
-        sipCallId?.let { SipRuntime.mute(it, state.isMuted) }
+        if (android.os.Build.VERSION.SDK_INT < 34) applyMute(state.isMuted)
     }
     override fun onMuteStateChanged(isMuted: Boolean) {
         super.onMuteStateChanged(isMuted)
-        sipCallId?.let { SipRuntime.mute(it, isMuted) }
+        applyMute(isMuted)
+    }
+
+    /** Called by the runtime when a hold/unhold re-INVITE failed: put the Telecom state back. */
+    fun holdFailed(wantedHold: Boolean) {
+        if (wantedHold && state == STATE_HOLDING) setActive()
+        else if (!wantedHold && state == STATE_ACTIVE) setOnHold()
     }
 
     /** The user (or the system UI) ended the call: tear the Telecom call down at once, SIP BYE/CANCEL follows. */
