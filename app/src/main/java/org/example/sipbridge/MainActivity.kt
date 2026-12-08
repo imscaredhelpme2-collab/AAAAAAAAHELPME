@@ -25,6 +25,7 @@ import org.example.sipbridge.data.AccountStore
 import org.example.sipbridge.data.SipAccount
 import org.example.sipbridge.data.Transport
 import org.example.sipbridge.runtime.SipRuntime
+import org.example.sipbridge.sms.ShizukuShell
 import org.example.sipbridge.sip.SipUriValidator
 import org.example.sipbridge.telecom.TelecomAccounts
 import java.util.UUID
@@ -108,7 +109,23 @@ class MainActivity : ComponentActivity() {
                         launch()
                     }
                 },
-                onCallingSettings = { openCallingAccountSettings() }
+                onCallingSettings = { openCallingAccountSettings() },
+                onSendMessage = { to, text, accountId ->
+                    val account = AccountStore(this).get(accountId) ?: return@SipHome "Select a saved SIP account first"
+                    val uri = SipUriValidator.normalizeForAccount(to, account.domain)
+                        ?: return@SipHome "Enter who to message, like alice@sip2sip.info (or just a username on ${account.domain})"
+                    if (text.isBlank()) return@SipHome "Type a message first"
+                    SipRuntime.sendMessage(account, uri, text.trim())
+                    "Sending message to ${uri.substringAfter(':')} ..."
+                },
+                onSyncMessages = {
+                    when {
+                        SipRuntime.pendingMessageCount() == 0 -> "No new SIP messages to sync"
+                        !ShizukuShell.isRunning() -> "Start Shizuku first. It is needed to hand the default SMS role to SIP Bridge for a few seconds and back."
+                        !ShizukuShell.hasPermission() -> { ShizukuShell.requestPermission(); "Allow SIP Bridge in the Shizuku prompt, then tap Sync messages again." }
+                        else -> { SipRuntime.syncMessages(this); "Syncing messages ..." }
+                    }
+                }
             )
         } }
     }
@@ -139,7 +156,9 @@ private fun SipHome(
     onSave: (String, String, String, String, String, String, Transport, Int) -> SipAccount,
     onDelete: (String) -> Unit,
     onCall: (String, String) -> String,
-    onCallingSettings: () -> Unit
+    onCallingSettings: () -> Unit,
+    onSendMessage: (String, String, String) -> String,
+    onSyncMessages: () -> String
 ) {
     var display by remember { mutableStateOf("My SIP") }
     var username by remember { mutableStateOf("") }
@@ -150,6 +169,9 @@ private fun SipHome(
     var portText by remember { mutableStateOf("5061") }
     var transport by remember { mutableStateOf(Transport.TLS) }
     var destination by remember { mutableStateOf("") }
+    var messageTo by remember { mutableStateOf("") }
+    var messageText by remember { mutableStateOf("") }
+    var pendingMessages by remember { mutableStateOf(SipRuntime.pendingMessageCount()) }
     val accountItems = remember { androidx.compose.runtime.mutableStateListOf<SipAccount>().apply { addAll(accounts) } }
     var selectedId by remember { mutableStateOf(accounts.firstOrNull()?.id.orEmpty()) }
     var status by remember { mutableStateOf(SipRuntime.lastStatus.ifBlank { "Configure a SIP account, then enable it in Android calling-account settings." }) }
@@ -157,7 +179,8 @@ private fun SipHome(
     DisposableEffect(Unit) {
         // Live registration / call progress and errors from the SIP engine.
         SipRuntime.statusListener = { message -> mainHandler.post { status = message } }
-        onDispose { SipRuntime.statusListener = null }
+        SipRuntime.messagesListener = { mainHandler.post { pendingMessages = SipRuntime.pendingMessageCount() } }
+        onDispose { SipRuntime.statusListener = null; SipRuntime.messagesListener = null }
     }
     var showAccountEditor by remember { mutableStateOf(true) }
     val currentAccount = accountItems.firstOrNull { it.id == selectedId }
@@ -218,6 +241,16 @@ private fun SipHome(
             }
         } }
         item { Button(onClick = { status = if (selectedId.isBlank()) "Configure/select an account first" else onCall(destination, selectedId) }, modifier = Modifier.fillMaxWidth(), enabled = currentAccount != null) { Text("Call using SIP") } }
+        item { HorizontalDivider() }
+        item { Text("SIP messages (shown in your SMS app)", style = MaterialTheme.typography.titleMedium) }
+        item { OutlinedTextField(messageTo, { messageTo = it }, label = { Text("Message to (user@domain)") }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), placeholder = { Text("alice@sip2sip.info") }, singleLine = true) }
+        item { OutlinedTextField(messageText, { messageText = it }, label = { Text("Message") }, modifier = Modifier.fillMaxWidth(), minLines = 2) }
+        item { Button(onClick = {
+            status = if (selectedId.isBlank()) "Configure/select an account first" else onSendMessage(messageTo, messageText, selectedId)
+            if (!status.startsWith("Enter") && !status.startsWith("Type") && !status.startsWith("Select") && !status.startsWith("Configure")) messageText = ""
+        }, modifier = Modifier.fillMaxWidth(), enabled = currentAccount != null) { Text("Send SIP message") } }
+        item { OutlinedButton(onClick = { status = onSyncMessages(); pendingMessages = SipRuntime.pendingMessageCount() }, modifier = Modifier.fillMaxWidth()) { Text("Sync messages ($pendingMessages waiting)") } }
+        item { Text("Messages are copied into the SMS database by briefly making SIP Bridge the default SMS app (via Shizuku) and handing the role straight back.", style = MaterialTheme.typography.bodySmall) }
         item { Text(status, style = MaterialTheme.typography.bodyMedium) }
         item { Text("Emergency calls are not supported or routed through SIP. Incoming delivery while the process is stopped depends on provider push support.", style = MaterialTheme.typography.bodySmall) }
     }

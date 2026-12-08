@@ -15,6 +15,10 @@ interface SipEngine {
         fun onEnded(callId: String, reason: String?, statusCode: Int, wasAnswered: Boolean)
         fun onFailed(callId: String?, reason: String)
         fun onIncoming(callId: String, accountId: String, from: String, displayName: String?)
+        /** An out-of-dialog SIP MESSAGE (RFC 3428) arrived for [accountId]. */
+        fun onMessage(accountId: String, fromUri: String, contentType: String, body: String)
+        /** Final response to a SIP MESSAGE we sent ([code] 2xx = delivered to the server/peer). */
+        fun onMessageStatus(accountId: String, toUri: String, body: String, code: Int, reason: String?)
     }
 
     fun setEvents(events: Events)
@@ -34,6 +38,7 @@ interface SipEngine {
     suspend fun hold(callId: String, hold: Boolean): Result<Unit>
     suspend fun mute(callId: String, muted: Boolean): Result<Unit>
     suspend fun sendDtmf(callId: String, digit: Char): Result<Unit>
+    suspend fun sendMessage(accountId: String, destination: String, body: String): Result<Unit>
 }
 
 /** Keeps SIP destinations as SIP URIs. It deliberately rejects tel: and emergency-number input. */

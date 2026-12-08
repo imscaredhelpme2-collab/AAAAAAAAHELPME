@@ -19,6 +19,8 @@ import org.example.sipbridge.data.AccountStore
 import org.example.sipbridge.data.SipAccount
 import org.example.sipbridge.sip.Pjsua2Engine
 import org.example.sipbridge.sip.SipEngine
+import org.example.sipbridge.sms.MessageStore
+import org.example.sipbridge.sms.SmsSync
 import org.example.sipbridge.telecom.SipConnection
 import org.example.sipbridge.telecom.TelecomAccounts
 import java.net.Inet4Address
@@ -60,6 +62,12 @@ object SipRuntime : SipEngine.Events {
         private set
 
     private val store: AccountStore by lazy { AccountStore(checkNotNull(appContext)) }
+    private val messages: MessageStore by lazy { MessageStore(checkNotNull(appContext)) }
+
+    /** Called (from any thread) whenever the number of messages waiting for sync changes. */
+    @Volatile var messagesListener: (() -> Unit)? = null
+
+    fun pendingMessageCount(): Int = runCatching { messages.pendingCount() }.getOrDefault(0)
 
     private fun report(message: String) {
         lastStatus = message
@@ -313,6 +321,58 @@ object SipRuntime : SipEngine.Events {
             report("Incoming call rejected: enable the SIP Bridge calling account in Android settings")
             reject(callId)
         }
+    }
+
+    // ---- SIP text messages (RFC 3428) -------------------------------------------------------------
+
+    /** `"Alice" <sip:alice@host;x=y>` / `sip:alice@host` -> `alice@host`. */
+    private fun peerOf(rawUri: String): String =
+        parseSipIdentity(rawUri, null).first.schemeSpecificPart.orEmpty().substringBefore(';').substringBefore('>').trim()
+
+    /** [destination] must already be a normalized sip: URI. Returns immediately; delivery result arrives via status. */
+    fun sendMessage(account: SipAccount, destination: String, body: String) {
+        val peer = destination.substringAfter(':').substringBefore(';')
+        val id = messages.add(account.id, peer, body, incoming = false, time = System.currentTimeMillis(), status = MessageStore.STATUS_PENDING)
+        messagesListener?.invoke()
+        scope.launch {
+            val result = runCatching {
+                engineMutex.withLock {
+                    val context = checkNotNull(appContext)
+                    val cm = context.getSystemService(ConnectivityManager::class.java)
+                    check(ensureStartedLocked(dnsServersFor(cm, null))) { "SIP engine is not running: $lastStatus" }
+                    engine.register(account).getOrThrow()
+                    engine.sendMessage(account.id, destination, body).getOrThrow()
+                }
+            }
+            result.onFailure { error ->
+                Log.e(TAG, "Sending SIP message failed: ${error.message}", error)
+                messages.setStatus(id, MessageStore.STATUS_FAILED)
+                report("Message to $peer failed: ${error.message}")
+                messagesListener?.invoke()
+            }
+        }
+    }
+
+    /** Copies queued messages into the SMS database (needs Shizuku for the temporary SMS-role swap). */
+    fun syncMessages(context: Context) {
+        scope.launch(Dispatchers.IO) { SmsSync.sync(context.applicationContext, messages, ::report); messagesListener?.invoke() }
+    }
+
+    override fun onMessage(accountId: String, fromUri: String, contentType: String, body: String) {
+        if (!contentType.lowercase().startsWith("text/") || body.isEmpty()) return
+        val peer = peerOf(fromUri)
+        messages.add(accountId, peer, body, incoming = true, time = System.currentTimeMillis(), status = MessageStore.STATUS_OK)
+        report("New SIP message from $peer. Tap \"Sync messages\" to put it in your SMS app.")
+        messagesListener?.invoke()
+    }
+
+    override fun onMessageStatus(accountId: String, toUri: String, body: String, code: Int, reason: String?) {
+        val peer = peerOf(toUri).ifBlank { null }
+        val pending = messages.findPendingOutgoing(peer, body) ?: return
+        val ok = code in 200..299
+        messages.setStatus(pending.id, if (ok) MessageStore.STATUS_OK else MessageStore.STATUS_FAILED)
+        report(if (ok) "Message to ${pending.peer} sent" else "Message to ${pending.peer} failed: SIP $code ${reason.orEmpty()}".trim())
+        messagesListener?.invoke()
     }
 
     /** Splits `"Alice" <sip:alice@example.org>;tag=x` into a plain sip: Uri and a display name. */

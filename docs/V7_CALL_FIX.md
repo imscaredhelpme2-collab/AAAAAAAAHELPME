@@ -64,3 +64,21 @@ case. **Not done:** Compose UI compile, Gradle build, APK, and any on-device or 
 * Hold: the Telecom state now changes immediately on `onHold()` / `onUnhold()` instead of waiting for a PJSIP
   media callback; if the SIP re-INVITE fails the state is reverted and the error shown in the status line.
 * Hold/mute failures are now logged (`adb logcat -s SipBridge`) instead of being swallowed.
+
+## v8 — SIP messaging into the SMS database
+
+* **Send:** "Message to" + text + *Send SIP message* sends an out-of-dialog SIP MESSAGE (RFC 3428) from the selected
+  account (PJSUA2 `Buddy.sendInstantMessage`). A bare username is completed with the account domain.
+* **Receive:** MESSAGEs that arrive while the app process is alive are queued in an app-private SQLite DB
+  (`sip_messages.db`); nothing is lost if you don't sync immediately.
+* **Sync messages:** takes the SMS role via Shizuku (`cmd role add-role-holder --user N android.app.role.SMS
+  <our package>`), writes the queued messages into the SMS provider (incoming → inbox, outgoing → sent/failed,
+  address = `user@domain`), then restores the previous holder in a `finally` block. If the role can't be handed
+  back automatically the status line says which app to set in Settings > Apps > Default apps.
+* The app declares the components Android requires for SMS-role eligibility (compose activity, SMS/MMS deliver
+  receivers, respond-via-message service). A real SMS that arrives during the few-second window is stored, not lost.
+* Needs Shizuku running and permission granted to SIP Bridge (the first Sync tap requests it).
+
+Limitations: messages are only received while the app process is alive and registered; the stock messaging app
+may show the `user@domain` address as an e-mail-style contact, and replying inside it cannot send SIP (use the
+Send button here). Not tested on a device; Shizuku/Compose parts could not be compiled in my sandbox.

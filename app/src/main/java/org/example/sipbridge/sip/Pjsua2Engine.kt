@@ -9,6 +9,8 @@ import org.example.sipbridge.data.Transport
 import org.pjsip.pjsua2.Account
 import org.pjsip.pjsua2.AccountConfig
 import org.pjsip.pjsua2.AuthCredInfo
+import org.pjsip.pjsua2.Buddy
+import org.pjsip.pjsua2.BuddyConfig
 import org.pjsip.pjsua2.Call
 import org.pjsip.pjsua2.CallOpParam
 import org.pjsip.pjsua2.CallSendDtmfParam
@@ -17,8 +19,11 @@ import org.pjsip.pjsua2.EpConfig
 import org.pjsip.pjsua2.IpChangeParam
 import org.pjsip.pjsua2.OnCallMediaStateParam
 import org.pjsip.pjsua2.OnCallStateParam
+import org.pjsip.pjsua2.OnInstantMessageParam
+import org.pjsip.pjsua2.OnInstantMessageStatusParam
 import org.pjsip.pjsua2.OnIncomingCallParam
 import org.pjsip.pjsua2.OnRegStateParam
+import org.pjsip.pjsua2.SendInstantMessageParam
 import org.pjsip.pjsua2.StringVector
 import org.pjsip.pjsua2.TransportConfig
 import org.pjsip.pjsua2.pjmedia_srtp_use
@@ -53,6 +58,8 @@ class Pjsua2Engine : SipEngine {
     private val accounts = ConcurrentHashMap<String, NativeAccount>()
     private val calls = ConcurrentHashMap<String, NativeCall>()
     private val transports = ConcurrentHashMap<String, Int>()
+    /** One PJSUA2 Buddy per (account, peer): the object PJSUA2 needs to send an out-of-dialog MESSAGE. */
+    private val buddies = ConcurrentHashMap<String, Buddy>()
     @Volatile private var configuredDnsServers: List<String> = emptyList()
 
     override val isStarted: Boolean get() = started.get()
@@ -207,6 +214,7 @@ class Pjsua2Engine : SipEngine {
     override suspend fun unregister(accountId: String): Result<Unit> = withContext(pj) {
         runCatching {
             ensureThreadRegistered()
+            buddies.keys.filter { it.startsWith("$accountId|") }.forEach { key -> buddies.remove(key)?.let { runCatching { it.delete() } } }
             val account = accounts.remove(accountId) ?: return@runCatching
             account.shutdown()
             account.delete()
@@ -230,6 +238,19 @@ class Pjsua2Engine : SipEngine {
                 runCatching { call.delete() }
                 throw t
             }
+        }
+    }
+
+    override suspend fun sendMessage(accountId: String, destination: String, body: String): Result<Unit> = withContext(pj) {
+        runCatching {
+            ensureThreadRegistered()
+            val uri = SipUriValidator.normalize(destination) ?: error("Invalid SIP address: $destination")
+            val account = accounts[accountId] ?: error("SIP account is not set up in the SIP engine yet")
+            val buddy = buddies.getOrPut("$accountId|${uri.lowercase()}") {
+                Buddy().also { b -> b.create(account, BuddyConfig().apply { this.uri = uri; subscribe = false }) }
+            }
+            Log.i(TAG, "PJSIP sendInstantMessage -> $uri (${body.length} chars)")
+            buddy.sendInstantMessage(SendInstantMessageParam().apply { contentType = "text/plain"; content = body })
         }
     }
 
@@ -273,6 +294,14 @@ class Pjsua2Engine : SipEngine {
             }
             Log.i(TAG, "Registration account=$accountId registered=$registered detail=$detail")
             events?.onRegistration(accountId, registered, detail)
+        }
+
+        override fun onInstantMessage(prm: OnInstantMessageParam) {
+            events?.onMessage(accountId, prm.fromUri.orEmpty(), prm.contentType.orEmpty(), prm.msgBody.orEmpty())
+        }
+
+        override fun onInstantMessageStatus(prm: OnInstantMessageStatusParam) {
+            events?.onMessageStatus(accountId, prm.toUri.orEmpty(), prm.msgBody.orEmpty(), prm.code, prm.reason)
         }
 
         override fun onIncomingCall(prm: OnIncomingCallParam) {
