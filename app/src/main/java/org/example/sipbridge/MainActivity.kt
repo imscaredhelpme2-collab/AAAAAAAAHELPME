@@ -26,6 +26,7 @@ import org.example.sipbridge.data.SipAccount
 import org.example.sipbridge.data.Transport
 import org.example.sipbridge.runtime.SipRuntime
 import org.example.sipbridge.sms.ShizukuShell
+import org.example.sipbridge.sms.SmsSync
 import org.example.sipbridge.sip.SipUriValidator
 import org.example.sipbridge.telecom.TelecomAccounts
 import java.util.UUID
@@ -45,6 +46,7 @@ class MainActivity : ComponentActivity() {
                 android.widget.Toast.LENGTH_LONG).show()
         }
     }
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent { MaterialTheme {
@@ -123,7 +125,13 @@ class MainActivity : ComponentActivity() {
                         SipRuntime.pendingMessageCount() == 0 -> "No new SIP messages to sync"
                         !ShizukuShell.isRunning() -> "Start Shizuku first. It is needed to hand the default SMS role to SIP Bridge for a few seconds and back."
                         !ShizukuShell.hasPermission() -> { ShizukuShell.requestPermission(); "Allow SIP Bridge in the Shizuku prompt, then tap Sync messages again." }
-                        else -> { SipRuntime.syncMessages(this); "Syncing messages ..." }
+                        else -> {
+                            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            SipRuntime.syncMessages(this); "Syncing messages ..."
+                        }
                     }
                 }
             )
@@ -171,6 +179,8 @@ private fun SipHome(
     var destination by remember { mutableStateOf("") }
     var messageTo by remember { mutableStateOf("") }
     var messageText by remember { mutableStateOf("") }
+    val uiContext = androidx.compose.ui.platform.LocalContext.current
+    var addressStyle by remember { mutableStateOf(SmsSync.getStyle(uiContext)) }
     var pendingMessages by remember { mutableStateOf(SipRuntime.pendingMessageCount()) }
     val accountItems = remember { androidx.compose.runtime.mutableStateListOf<SipAccount>().apply { addAll(accounts) } }
     var selectedId by remember { mutableStateOf(accounts.firstOrNull()?.id.orEmpty()) }
@@ -250,6 +260,13 @@ private fun SipHome(
             if (!status.startsWith("Enter") && !status.startsWith("Type") && !status.startsWith("Select") && !status.startsWith("Configure")) messageText = ""
         }, modifier = Modifier.fillMaxWidth(), enabled = currentAccount != null) { Text("Send SIP message") } }
         item { OutlinedButton(onClick = { status = onSyncMessages(); pendingMessages = SipRuntime.pendingMessageCount() }, modifier = Modifier.fillMaxWidth()) { Text("Sync messages ($pendingMessages waiting)") } }
+        item { Text("Address shown in your SMS app", style = MaterialTheme.typography.labelLarge) }
+        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmsSync.AddressStyle.entries.forEach { style ->
+                FilterChip(selected = addressStyle == style, onClick = { addressStyle = style; SmsSync.setStyle(uiContext, style) }, label = { Text(style.label) })
+            }
+        } }
+        item { Text("Number alias works like the Fake SMS app (a phone-number-like sender; the real SIP address is put in front of the text). Try Username or SIP address only if you prefer; some messaging apps ignore e-mail-style addresses.", style = MaterialTheme.typography.bodySmall) }
         item { Text("Messages are copied into the SMS database by briefly making SIP Bridge the default SMS app (via Shizuku) and handing the role straight back.", style = MaterialTheme.typography.bodySmall) }
         item { Text(status, style = MaterialTheme.typography.bodyMedium) }
         item { Text("Emergency calls are not supported or routed through SIP. Incoming delivery while the process is stopped depends on provider push support.", style = MaterialTheme.typography.bodySmall) }

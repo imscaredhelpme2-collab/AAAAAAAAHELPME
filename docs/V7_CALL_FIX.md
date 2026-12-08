@@ -88,3 +88,17 @@ Send button here). Not tested on a device; Shizuku/Compose parts could not be co
 failed even though `cmd role add-role-holder` succeeded, and the early return skipped the role restore. Now the holder is
 read with `cmd role get-role-holders`, the role is always restored once the add command succeeded (3 attempts), and the
 swap is refused up-front if the current holder can't be determined. Logcat tag `SipBridge` shows the raw command output.
+
+### v8.2 — rows written but not visible in Google Messages
+Rows are now stamped DATE = sync time (real SIP time kept in DATE_SENT) and read back from the provider after insert
+(logcat `SMS row verified`). Check the provider directly with:
+`content query --uri content://sms --projection _id:address:body:date:type:thread_id --sort "date DESC"` (rish).
+Rows present but not in Messages = Messages' import (try opening/force-stopping Messages; e-mail-style addresses may
+be filtered). Rows absent = provider write problem.
+
+### v8.3 — aligned with the working Fake SMS app
+Differences found: Fake SMS writes a phone-number-like address (we wrote `user@domain`), uses the Inbox/Sent URIs with no
+explicit TYPE (we set TYPE and used content://sms for sent), sets DATE_SENT only on incoming, DATE = now, and posts its own
+notification (Messages does not notify for rows written while it isn't default). SIP Bridge now does the same:
+address style selectable (Number alias [default] / Username / SIP address; the real SIP address is prefixed to the text
+when the address is not the SIP address), identical insert shape, and a notification for synced incoming messages.

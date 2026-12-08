@@ -1,6 +1,10 @@
 package org.example.sipbridge.sms
 
 import android.content.ContentValues
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.provider.Telephony
 import android.util.Log
@@ -17,6 +21,33 @@ object SmsSync {
     private const val TAG = "SipBridge"
     private const val SMS_ROLE = "android.app.role.SMS"
     private val running = AtomicBoolean(false)
+
+    /**
+     * How a SIP peer is written into the SMS "address" column. The Fake SMS app (known to show up in Google
+     * Messages) uses plain phone-number-like addresses; e-mail-style addresses may be ignored by the import.
+     */
+    enum class AddressStyle(val label: String) {
+        NUMBER("Number alias"), USERNAME("Username"), SIP("SIP address")
+    }
+
+    private fun prefs(context: Context) = context.getSharedPreferences("sipbridge_sms", Context.MODE_PRIVATE)
+    fun getStyle(context: Context): AddressStyle =
+        runCatching { AddressStyle.valueOf(prefs(context).getString("address_style", null) ?: "") }.getOrDefault(AddressStyle.NUMBER)
+    fun setStyle(context: Context, style: AddressStyle) { prefs(context).edit().putString("address_style", style.name).apply() }
+
+    internal fun addressFor(peer: String, style: AddressStyle): String = when (style) {
+        AddressStyle.SIP -> peer
+        AddressStyle.USERNAME -> peer.substringBefore('@')
+        AddressStyle.NUMBER -> {
+            val user = peer.substringBefore('@')
+            if (user.length >= 3 && user.all { it.isDigit() }) user
+            else {
+                // Stable 10-digit alias per peer, so every message from one peer lands in the same thread.
+                val crc = java.util.zip.CRC32().apply { update(peer.lowercase().toByteArray()) }.value
+                "555" + (crc % 10_000_000L).toString().padStart(7, '0')
+            }
+        }
+    }
 
     /** Package that currently holds the SMS role, asked of the role service itself (not Telephony's cache). */
     private fun roleHolder(context: Context, user: Int): String? {
@@ -70,8 +101,14 @@ object SmsSync {
                     }
                 }
                 var written = 0
+                val style = getStyle(context)
                 for (message in pending) {
-                    if (insert(context, message)) { store.markSynced(message.id); written++ }
+                    val address = addressFor(message.peer, style)
+                    val body = if (address == message.peer) message.body else "[${message.peer}] ${message.body}"
+                    if (insert(context, message, address, body)) {
+                        store.markSynced(message.id); written++
+                        if (message.incoming) notifyIncoming(context, address, body, previous)
+                    }
                 }
                 report(
                     if (written == pending.size) "Synced $written message(s) into the SMS database"
@@ -98,26 +135,54 @@ object SmsSync {
             "Set $previous as default SMS app in Settings > Apps > Default apps.")
     }
 
-    private fun insert(context: Context, message: SipMessage): Boolean = runCatching {
-        // The "address" is the SIP address (user@domain); Telephony treats it like an e-mail style address.
-        val address = message.peer
-        val threadId = Telephony.Threads.getOrCreateThreadId(context, address)
-        val type = when {
-            message.incoming -> Telephony.Sms.MESSAGE_TYPE_INBOX
-            message.status == MessageStore.STATUS_FAILED -> Telephony.Sms.MESSAGE_TYPE_FAILED
-            else -> Telephony.Sms.MESSAGE_TYPE_SENT
-        }
+    /** Mirrors the insert of the working Fake SMS app: provider-chosen TYPE via the Inbox/Sent URIs, DATE = now. */
+    private fun insert(context: Context, message: SipMessage, address: String, body: String): Boolean = runCatching {
+        val now = System.currentTimeMillis()
+        val failed = !message.incoming && message.status == MessageStore.STATUS_FAILED
         val values = ContentValues().apply {
             put(Telephony.Sms.ADDRESS, address)
-            put(Telephony.Sms.BODY, message.body)
-            put(Telephony.Sms.DATE, message.time)
-            put(Telephony.Sms.DATE_SENT, message.time)
+            put(Telephony.Sms.BODY, body)
+            put(Telephony.Sms.DATE, now)
             put(Telephony.Sms.READ, if (message.incoming) 0 else 1)
             put(Telephony.Sms.SEEN, if (message.incoming) 0 else 1)
-            put(Telephony.Sms.TYPE, type)
-            put(Telephony.Sms.THREAD_ID, threadId)
+            if (message.incoming) put(Telephony.Sms.DATE_SENT, message.time)
+            if (failed) put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_FAILED)
+            put(Telephony.Sms.THREAD_ID, Telephony.Threads.getOrCreateThreadId(context, address))
         }
-        val uri = if (message.incoming) Telephony.Sms.Inbox.CONTENT_URI else Telephony.Sms.CONTENT_URI
-        context.contentResolver.insert(uri, values) != null
+        val uri = when {
+            failed -> Telephony.Sms.CONTENT_URI
+            message.incoming -> Telephony.Sms.Inbox.CONTENT_URI
+            else -> Telephony.Sms.Sent.CONTENT_URI
+        }
+        val inserted = context.contentResolver.insert(uri, values)
+        // Read the row back so we know it really is in the provider (not just that insert() returned a Uri).
+        val verified = inserted != null && runCatching {
+            context.contentResolver.query(inserted, arrayOf("_id", "address", "thread_id", "type"), null, null, null)?.use { c ->
+                val ok = c.moveToFirst()
+                if (ok) Log.i(TAG, "SMS row verified: uri=$inserted address=${c.getString(1)} thread=${c.getLong(2)} type=${c.getInt(3)}")
+                ok
+            } ?: false
+        }.getOrDefault(false)
+        if (!verified) Log.w(TAG, "SMS insert returned $inserted but the row could not be read back")
+        verified
     }.onFailure { Log.e(TAG, "Inserting message ${message.id} into SMS database failed", it) }.getOrDefault(false)
+
+    /** Messaging apps don't notify for rows written to the provider while they aren't the default app. */
+    private fun notifyIncoming(context: Context, title: String, body: String, messagingPackage: String) {
+        runCatching {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            if (!nm.areNotificationsEnabled()) return
+            nm.createNotificationChannel(NotificationChannel("sip_messages", "SIP messages", NotificationManager.IMPORTANCE_HIGH))
+            val builder = Notification.Builder(context, "sip_messages")
+                .setSmallIcon(org.example.sipbridge.R.drawable.ic_sip_call)
+                .setContentTitle(title).setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setCategory(Notification.CATEGORY_MESSAGE)
+                .setWhen(System.currentTimeMillis()).setShowWhen(true).setAutoCancel(true)
+            context.packageManager.getLaunchIntentForPackage(messagingPackage)?.let {
+                builder.setContentIntent(PendingIntent.getActivity(context, 0, it, PendingIntent.FLAG_IMMUTABLE))
+            }
+            nm.notify(System.nanoTime().toInt(), builder.build())
+        }.onFailure { Log.w(TAG, "Notification failed: ${it.message}") }
+    }
 }
