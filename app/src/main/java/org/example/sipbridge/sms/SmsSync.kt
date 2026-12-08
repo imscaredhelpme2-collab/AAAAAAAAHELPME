@@ -18,6 +18,28 @@ object SmsSync {
     private const val SMS_ROLE = "android.app.role.SMS"
     private val running = AtomicBoolean(false)
 
+    /** Package that currently holds the SMS role, asked of the role service itself (not Telephony's cache). */
+    private fun roleHolder(context: Context, user: Int): String? {
+        runCatching {
+            val out = ShizukuShell.run("cmd role get-role-holders --user $user $SMS_ROLE").second
+            Log.i(TAG, "get-role-holders -> '${out.trim()}'")
+            out.lineSequence().map { it.trim() }.firstOrNull { it.matches(Regex("[A-Za-z0-9_.]+")) && it.contains('.') }
+        }.getOrNull()?.let { return it }
+        runCatching { Telephony.Sms.getDefaultSmsPackage(context) }.getOrNull()?.let { return it }
+        return runCatching {
+            ShizukuShell.run("settings get --user $user secure sms_default_application").second.trim()
+                .takeIf { it.matches(Regex("[A-Za-z0-9_.]+")) && it.contains('.') }
+        }.getOrNull()
+    }
+
+    private fun waitForHolder(context: Context, user: Int, condition: (String?) -> Boolean): Boolean {
+        repeat(20) {
+            if (condition(roleHolder(context, user))) return true
+            Thread.sleep(300)
+        }
+        return false
+    }
+
     /** Blocking; call from a background thread. */
     fun sync(context: Context, store: MessageStore, report: (String) -> Unit) {
         if (!running.compareAndSet(false, true)) { report("A sync is already running"); return }
@@ -26,24 +48,35 @@ object SmsSync {
             if (pending.isEmpty()) { report("No new SIP messages to sync"); return }
             val ours = context.packageName
             val user = android.os.Process.myUid() / 100000
-            val previous = Telephony.Sms.getDefaultSmsPackage(context)
+            val previous = roleHolder(context, user)
+            if (previous == null) {
+                report("Could not determine which app is the default SMS app, so I won't swap (I couldn't hand it back). Nothing was changed.")
+                return
+            }
             var swapped = false
             try {
                 if (previous != ours) {
-                    report("Taking the SMS role temporarily ...")
+                    report("Taking the SMS role temporarily (currently $previous) ...")
                     val result = ShizukuShell.run("cmd role add-role-holder --user $user $SMS_ROLE $ours")
                     Log.i(TAG, "add-role-holder exit=${result.first} output=${result.second.trim()}")
-                    if (!waitUntilDefault(context) { it == ours }) {
+                    if (result.first != 0) {
                         report("Could not become the default SMS app: ${result.second.trim().ifBlank { "exit ${result.first}" }}")
                         return
                     }
+                    // The command succeeded, so from here on ALWAYS restore, even if verification below is inconclusive.
                     swapped = true
+                    if (!waitForHolder(context, user) { it == ours }) {
+                        Log.w(TAG, "Could not confirm role holder == ours (exit 0); trying to write anyway")
+                    }
                 }
                 var written = 0
                 for (message in pending) {
                     if (insert(context, message)) { store.markSynced(message.id); written++ }
                 }
-                report("Synced $written of ${pending.size} message(s) into the SMS database")
+                report(
+                    if (written == pending.size) "Synced $written message(s) into the SMS database"
+                    else "Synced $written of ${pending.size} message(s); the rest failed (see logcat tag SipBridge)"
+                )
             } finally {
                 if (swapped) restoreRole(context, user, ours, previous, report)
             }
@@ -55,24 +88,14 @@ object SmsSync {
         }
     }
 
-    private fun restoreRole(context: Context, user: Int, ours: String, previous: String?, report: (String) -> Unit) {
-        val command = if (previous != null) "cmd role add-role-holder --user $user $SMS_ROLE $previous"
-        else "cmd role remove-role-holder --user $user $SMS_ROLE $ours"
-        val result = runCatching { ShizukuShell.run(command) }.getOrNull()
-        Log.i(TAG, "restore role exit=${result?.first} output=${result?.second?.trim()}")
-        val restored = waitUntilDefault(context) { it != ours }
-        if (!restored) {
-            report("Messages synced, but the SMS role could not be handed back automatically. " +
-                "Set ${previous ?: "your messaging app"} as default SMS app in Settings > Apps > Default apps.")
+    private fun restoreRole(context: Context, user: Int, ours: String, previous: String, report: (String) -> Unit) {
+        repeat(3) { attempt ->
+            val result = runCatching { ShizukuShell.run("cmd role add-role-holder --user $user $SMS_ROLE $previous") }.getOrNull()
+            Log.i(TAG, "restore role attempt=$attempt exit=${result?.first} output=${result?.second?.trim()}")
+            if (waitForHolder(context, user) { it == previous }) return
         }
-    }
-
-    private fun waitUntilDefault(context: Context, condition: (String?) -> Boolean): Boolean {
-        repeat(30) {
-            if (condition(Telephony.Sms.getDefaultSmsPackage(context))) return true
-            Thread.sleep(200)
-        }
-        return false
+        report("Messages were handled, but the SMS role could not be handed back automatically. " +
+            "Set $previous as default SMS app in Settings > Apps > Default apps.")
     }
 
     private fun insert(context: Context, message: SipMessage): Boolean = runCatching {

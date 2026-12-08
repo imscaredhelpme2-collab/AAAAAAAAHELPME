@@ -82,3 +82,9 @@ case. **Not done:** Compose UI compile, Gradle build, APK, and any on-device or 
 Limitations: messages are only received while the app process is alive and registered; the stock messaging app
 may show the `user@domain` address as an e-mail-style contact, and replying inside it cannot send SIP (use the
 Send button here). Not tested on a device; Shizuku/Compose parts could not be compiled in my sandbox.
+
+### v8.1 — "Could not become the default SMS app (exit 0)"
+`Telephony.Sms.getDefaultSmsPackage()` is unreliable on a no-SIM tablet (can stay null / stale), so the swap was judged
+failed even though `cmd role add-role-holder` succeeded, and the early return skipped the role restore. Now the holder is
+read with `cmd role get-role-holders`, the role is always restored once the add command succeeded (3 attempts), and the
+swap is refused up-front if the current holder can't be determined. Logcat tag `SipBridge` shows the raw command output.
