@@ -181,6 +181,7 @@ private fun SipHome(
     var messageText by remember { mutableStateOf("") }
     val uiContext = androidx.compose.ui.platform.LocalContext.current
     var addressStyle by remember { mutableStateOf(SmsSync.getStyle(uiContext)) }
+    var openAfterSync by remember { mutableStateOf(SmsSync.getOpenAfter(uiContext)) }
     var pendingMessages by remember { mutableStateOf(SipRuntime.pendingMessageCount()) }
     val accountItems = remember { androidx.compose.runtime.mutableStateListOf<SipAccount>().apply { addAll(accounts) } }
     var selectedId by remember { mutableStateOf(accounts.firstOrNull()?.id.orEmpty()) }
@@ -266,6 +267,7 @@ private fun SipHome(
                 FilterChip(selected = addressStyle == style, onClick = { addressStyle = style; SmsSync.setStyle(uiContext, style) }, label = { Text(style.label) })
             }
         } }
+        item { FilterChip(selected = openAfterSync, onClick = { openAfterSync = !openAfterSync; SmsSync.setOpenAfter(uiContext, openAfterSync) }, label = { Text("Open messaging app after sync") }) }
         item { Text("Number alias works like the Fake SMS app (a phone-number-like sender; the real SIP address is put in front of the text). Try Username or SIP address only if you prefer; some messaging apps ignore e-mail-style addresses.", style = MaterialTheme.typography.bodySmall) }
         item { Text("Messages are copied into the SMS database by briefly making SIP Bridge the default SMS app (via Shizuku) and handing the role straight back.", style = MaterialTheme.typography.bodySmall) }
         item { Text(status, style = MaterialTheme.typography.bodyMedium) }

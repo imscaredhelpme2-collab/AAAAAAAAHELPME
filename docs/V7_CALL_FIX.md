@@ -102,3 +102,9 @@ explicit TYPE (we set TYPE and used content://sms for sent), sets DATE_SENT only
 notification (Messages does not notify for rows written while it isn't default). SIP Bridge now does the same:
 address style selectable (Number alias [default] / Username / SIP address; the real SIP address is prefixed to the text
 when the address is not the SIP address), identical insert shape, and a notification for synced incoming messages.
+
+### v8.4 — rows in the provider but not in Google Messages
+Rows are confirmed in the SMS provider for all three address styles, so the write works; Messages isn't importing them.
+Changes: DATE_SENT = now (as Fake SMS), the messaging app is opened ~1.5 s after the role is handed back (toggle
+"Open messaging app after sync"; Fake SMS's notification tap does the same), and the full provider row is logged
+(`adb logcat -s SipBridge`, line "SMS row verified") so it can be diffed against a row written by Fake SMS.

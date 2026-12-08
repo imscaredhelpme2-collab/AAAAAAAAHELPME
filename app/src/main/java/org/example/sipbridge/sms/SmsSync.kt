@@ -35,6 +35,9 @@ object SmsSync {
         runCatching { AddressStyle.valueOf(prefs(context).getString("address_style", null) ?: "") }.getOrDefault(AddressStyle.NUMBER)
     fun setStyle(context: Context, style: AddressStyle) { prefs(context).edit().putString("address_style", style.name).apply() }
 
+    fun getOpenAfter(context: Context): Boolean = prefs(context).getBoolean("open_after", true)
+    fun setOpenAfter(context: Context, value: Boolean) { prefs(context).edit().putBoolean("open_after", value).apply() }
+
     internal fun addressFor(peer: String, style: AddressStyle): String = when (style) {
         AddressStyle.SIP -> peer
         AddressStyle.USERNAME -> peer.substringBefore('@')
@@ -85,6 +88,7 @@ object SmsSync {
                 return
             }
             var swapped = false
+            var syncedCount = 0
             try {
                 if (previous != ours) {
                     report("Taking the SMS role temporarily (currently $previous) ...")
@@ -110,12 +114,19 @@ object SmsSync {
                         if (message.incoming) notifyIncoming(context, address, body, previous)
                     }
                 }
+                syncedCount = written
                 report(
                     if (written == pending.size) "Synced $written message(s) into the SMS database"
                     else "Synced $written of ${pending.size} message(s); the rest failed (see logcat tag SipBridge)"
                 )
             } finally {
                 if (swapped) restoreRole(context, user, ours, previous, report)
+                // Opening the messaging app makes it re-read the SMS provider (the Fake SMS flow does this by
+                // tapping its notification), so the new rows show up in its own conversation list.
+                if (syncedCount > 0 && getOpenAfter(context)) {
+                    Thread.sleep(1500)
+                    openMessagingApp(context, previous)
+                }
             }
         } catch (t: Throwable) {
             Log.e(TAG, "SMS sync failed", t)
@@ -145,7 +156,7 @@ object SmsSync {
             put(Telephony.Sms.DATE, now)
             put(Telephony.Sms.READ, if (message.incoming) 0 else 1)
             put(Telephony.Sms.SEEN, if (message.incoming) 0 else 1)
-            if (message.incoming) put(Telephony.Sms.DATE_SENT, message.time)
+            if (message.incoming) put(Telephony.Sms.DATE_SENT, now) // same as Fake SMS (real SIP time is in the app's queue)
             if (failed) put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_FAILED)
             put(Telephony.Sms.THREAD_ID, Telephony.Threads.getOrCreateThreadId(context, address))
         }
@@ -157,15 +168,28 @@ object SmsSync {
         val inserted = context.contentResolver.insert(uri, values)
         // Read the row back so we know it really is in the provider (not just that insert() returned a Uri).
         val verified = inserted != null && runCatching {
-            context.contentResolver.query(inserted, arrayOf("_id", "address", "thread_id", "type"), null, null, null)?.use { c ->
+            context.contentResolver.query(inserted, null, null, null, null)?.use { c ->
                 val ok = c.moveToFirst()
-                if (ok) Log.i(TAG, "SMS row verified: uri=$inserted address=${c.getString(1)} thread=${c.getLong(2)} type=${c.getInt(3)}")
+                if (ok) {
+                    // Every column of the row, to diff against a row written by the working Fake SMS app.
+                    val dump = c.columnNames.joinToString(" ") { name -> "$name=${runCatching { c.getString(c.getColumnIndexOrThrow(name)) }.getOrNull()}" }
+                    Log.i(TAG, "SMS row verified: uri=$inserted $dump")
+                }
                 ok
             } ?: false
         }.getOrDefault(false)
         if (!verified) Log.w(TAG, "SMS insert returned $inserted but the row could not be read back")
         verified
     }.onFailure { Log.e(TAG, "Inserting message ${message.id} into SMS database failed", it) }.getOrDefault(false)
+
+    private fun openMessagingApp(context: Context, pkg: String) {
+        runCatching {
+            context.packageManager.getLaunchIntentForPackage(pkg)?.let {
+                it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(it)
+            }
+        }.onFailure { Log.w(TAG, "Could not open $pkg: ${it.message}") }
+    }
 
     /** Messaging apps don't notify for rows written to the provider while they aren't the default app. */
     private fun notifyIncoming(context: Context, title: String, body: String, messagingPackage: String) {
